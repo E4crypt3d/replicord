@@ -465,6 +465,31 @@ impl Replica {
         }
         let per_origin = (limit / deficits.len()).max(1);
 
+        let mut minimum = self
+            .conn
+            .prepare_cached("SELECT MIN(counter) FROM _replicord_ops WHERE origin_id = ?1")?;
+        for (origin, applied) in &deficits {
+            let from = peer.get(origin);
+            let retained: Option<i64> =
+                minimum.query_row([origin.as_bytes().as_slice()], |row| row.get(0))?;
+            if let Some(retained) = retained {
+                let retained = u64::try_from(retained).unwrap_or(0);
+                if from.saturating_add(1) < retained {
+                    return Err(Error::HistoryPruned {
+                        origin: origin.to_hex(),
+                        needed: from.saturating_add(1),
+                        retained_from: retained,
+                    });
+                }
+            } else if *applied > from {
+                return Err(Error::HistoryPruned {
+                    origin: origin.to_hex(),
+                    needed: from.saturating_add(1),
+                    retained_from: applied.saturating_add(1),
+                });
+            }
+        }
+
         let mut result = Vec::new();
         for (origin, applied) in deficits {
             if result.len() >= limit {

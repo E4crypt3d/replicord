@@ -68,6 +68,9 @@ First implementation of the replication engine.
   deleting its logged history.
 - Opening a database reinstalls missing capture triggers, so a dropped trigger
   cannot silently stop capturing writes.
+- `ops_after` now returns `Error::HistoryPruned` when a peer needs operations
+  below the retained prefix, instead of silently sending a suffix that cannot
+  apply.
 - Primary-key columns with a non-BINARY collation (`NOCASE`, `RTRIM`, custom)
   are rejected at registration; they make distinct byte strings share row
   identity.

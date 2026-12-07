@@ -1,4 +1,4 @@
-use replicord::{PeerId, PrunePolicy, Replica, ReplicaConfig, TablePolicy};
+use replicord::{PeerId, PrunePolicy, Replica, ReplicaConfig, TablePolicy, VersionVector};
 use replicord_testing::sync_pair;
 
 fn peer(byte: u8) -> PeerId {
@@ -212,4 +212,52 @@ fn a_regressed_database_can_be_reset_for_recovery() {
     assert_eq!(replica.op_count().unwrap(), 0);
     assert_eq!(replica.local_counter().unwrap(), 0);
     assert_eq!(body(&replica, 1), "kept");
+}
+
+#[test]
+fn exporting_below_the_retained_prefix_is_a_typed_error() {
+    let id = PeerId::from_bytes([9; 32]);
+    let mut replica = Replica::open_in_memory(ReplicaConfig::new(id)).expect("open");
+    replica
+        .connection()
+        .execute_batch("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+        .expect("schema");
+    replica.register_table("notes").expect("register");
+    for id in 0..20i64 {
+        replica
+            .connection()
+            .execute("INSERT INTO notes (id, body) VALUES (?1, 'body')", [id])
+            .expect("insert");
+    }
+    let complete = replica.summary().expect("summary");
+    replica
+        .record_peer_progress(PeerId::from_bytes([42; 32]), &complete)
+        .expect("peer progress");
+    let report = replica
+        .prune_history(&PrunePolicy {
+            min_retained_per_origin: 5,
+        })
+        .expect("prune");
+    assert!(report.deleted_ops > 0, "{report:?}");
+
+    let error = replica
+        .ops_after(&VersionVector::new(), 100, usize::MAX)
+        .expect_err("the prefix is gone");
+    match error {
+        replicord::SqliteError::HistoryPruned {
+            needed,
+            retained_from,
+            ..
+        } => {
+            assert_eq!(needed, 1);
+            assert!(retained_from > needed, "{retained_from}");
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+
+    let mut caught_up = VersionVector::new();
+    caught_up.set(id, 15);
+    replica
+        .ops_after(&caught_up, 100, usize::MAX)
+        .expect("the retained suffix is available");
 }

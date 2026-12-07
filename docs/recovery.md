@@ -42,9 +42,11 @@ duplicates but carry different data.
 ## A peer is far behind
 
 Nothing needs to happen while its history is still present. A session sends
-only what the peer lacks. If the peer's needed operations were pruned, the
-sending side cannot reconstruct them; do a controlled resync before pruning
-below that peer's acknowledged prefix.
+only what the peer lacks. If the peer's needed operations were pruned,
+`ops_after` returns `Error::HistoryPruned` naming the origin, the needed
+counter, and the first retained counter. The sending side cannot reconstruct
+the prefix; seed the peer or restore a replica that still has it. The error is
+preferred to sending a suffix that can never apply.
 
 Pruning consults every known peer's last acknowledged prefix and only removes
 operations below the minimum. A peer with no recorded progress blocks pruning

@@ -60,6 +60,15 @@ pub enum Error {
     #[error("resource limit exceeded: {0}")]
     ResourceLimit(String),
 
+    #[error(
+        "history for origin {origin} begins at counter {retained_from}, but the peer needs {needed}; seed the peer from a snapshot or a replica that still has the prefix"
+    )]
+    HistoryPruned {
+        origin: String,
+        needed: u64,
+        retained_from: u64,
+    },
+
     #[error("no resolver registered under the name `{0}`")]
     UnknownResolver(String),
 

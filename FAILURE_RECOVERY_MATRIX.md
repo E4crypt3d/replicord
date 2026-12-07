@@ -35,7 +35,7 @@ exact failure is not injected. `Untested` is a known gap, not a claim.
 | F-24 | Identity cloned from a disk image | Same id and counters | Two writers share counters | Give the clone a new identity and database | Documented, untested |
 | F-25 | Peer reinstalled | New id, empty log | Appears as a new peer | Sync; old peer row remains for pruning | Partial |
 | F-26 | Peer removed permanently | Stale `_replicord_peers` row | Blocks pruning below its prefix | Delete the row deliberately or retain history | Untested (no removal API) |
-| F-27 | New peer after pruning | Missing operations | Cannot reconstruct pre-retention state | Seed from a backup or retain enough history | Documented, untested |
+| F-27 | New peer after pruning | Missing operations | `HistoryPruned` typed error, no silent suffix | Seed from a backup, retain history, or wait for snapshots | Tested |
 
 ## Counters, clocks, and causality
 
