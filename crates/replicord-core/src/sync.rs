@@ -89,6 +89,7 @@ fn run_session(
     let local = store.peer_id();
     let fingerprint = store.schema_fingerprint();
     let summary = store.summary()?;
+    let local_summary = summary.clone();
 
     let remote = match role {
         Role::Initiator => {
@@ -100,7 +101,7 @@ fn run_session(
             };
             check_transport_identity(stream, ack.peer_id)?;
             let remote = negotiate(local, fingerprint, &ack)?;
-            store.record_peer_progress(remote, &ack.summary)?;
+            store.record_peer_progress(remote, &bounded_progress(&ack.summary, &local_summary))?;
             // Phase 1: pull everything the responder holds that we lack.
             let received = receive_until_done(store, stream, config, &mut report)?;
             report.apply.merge(received);
@@ -124,7 +125,8 @@ fn run_session(
             };
             check_transport_identity(stream, hello.peer_id)?;
             let remote = negotiate(local, fingerprint, &hello)?;
-            store.record_peer_progress(remote, &hello.summary)?;
+            store
+                .record_peer_progress(remote, &bounded_progress(&hello.summary, &local_summary))?;
             send(
                 stream,
                 &Message::hello_ack(local, fingerprint, store.summary()?),
@@ -152,6 +154,18 @@ fn run_session(
     // is only known from its last ack, which `push` already stored.
     let _ = remote;
     Ok(report)
+}
+
+/// Progress a peer can plausibly hold: it cannot have applied more of an
+/// origin than this replica has produced. Understating a peer only makes
+/// pruning more conservative; overstating it could discard history the peer
+/// still needs.
+fn bounded_progress(peer: &VersionVector, local: &VersionVector) -> VersionVector {
+    let mut bounded = VersionVector::new();
+    for (origin, counter) in peer.iter() {
+        bounded.set(*origin, (*counter).min(local.get(origin)));
+    }
+    bounded
 }
 
 fn check_transport_identity(stream: &dyn MessageStream, claimed: PeerId) -> Result<()> {
@@ -287,7 +301,10 @@ fn fit_frame(mut ops: Vec<Op>, config: &SyncConfig) -> Result<Vec<Op>> {
     let mut total = 0usize;
     let mut keep = ops.len();
     for (index, op) in ops.iter().enumerate() {
-        total = total.saturating_add(op.approximate_size());
+        total = total.saturating_add(
+            op.approximate_size()
+                .saturating_add(op.deps.len().saturating_mul(40)),
+        );
         if total > budget {
             keep = index;
             break;
@@ -333,4 +350,64 @@ fn hex32(bytes: &[u8; 32]) -> String {
         let _ = write!(out, "{byte:02x}");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Change, Op, OpId, SqlValue};
+
+    fn op(counter: u64, deps: usize) -> Op {
+        let origin = PeerId::from_bytes([1; 32]);
+        let mut dependencies = VersionVector::new();
+        for index in 0..deps {
+            dependencies.set(PeerId::from_bytes([(index % 250 + 2) as u8; 32]), 1);
+        }
+        Op {
+            id: OpId::new(origin, counter),
+            deps: dependencies,
+            lamport: counter,
+            table: "t".into(),
+            pk: vec![SqlValue::Integer(counter as i64)],
+            change: Change::Insert {
+                row: vec![SqlValue::Integer(counter as i64)],
+            },
+        }
+    }
+
+    #[test]
+    fn recorded_progress_cannot_exceed_local_history() {
+        let a = PeerId::from_bytes([1; 32]);
+        let b = PeerId::from_bytes([2; 32]);
+        let mut local = VersionVector::new();
+        local.set(a, 5);
+        local.set(b, 2);
+        let mut claimed = VersionVector::new();
+        claimed.set(a, 9);
+        claimed.set(b, 1);
+        let bounded = bounded_progress(&claimed, &local);
+        assert_eq!(bounded.get(&a), 5);
+        assert_eq!(bounded.get(&b), 1);
+    }
+
+    #[test]
+    fn dependency_bytes_count_against_the_frame_budget() {
+        let config = SyncConfig {
+            max_frame_bytes: 512,
+            ..SyncConfig::default()
+        };
+        let error = fit_frame(vec![op(1, 32)], &config).expect_err("dependencies do not fit");
+        assert!(matches!(error, Error::FrameTooLarge { .. }));
+
+        let small = SyncConfig {
+            max_frame_bytes: 1 << 20,
+            ..SyncConfig::default()
+        };
+        assert_eq!(
+            fit_frame(vec![op(1, 2), op(2, 2)], &small)
+                .expect("fits")
+                .len(),
+            2
+        );
+    }
 }

@@ -700,11 +700,14 @@ impl Replica {
         let mut clock = read_clock(tx.conn)?;
         let mut report = ApplyReport::default();
         let mut pending = pending_usage(tx.conn)?;
+        let mut max_lamport = ops.iter().map(|op| op.lamport).max().unwrap_or(0);
 
         for op in ops {
             self.consider(tx.conn, op, &mut clock, &mut report, &mut pending)?;
         }
-        self.drain_pending(tx.conn, &mut clock, &mut report, &mut pending)?;
+        max_lamport =
+            max_lamport.max(self.drain_pending(tx.conn, &mut clock, &mut report, &mut pending)?);
+        advance_lamport(tx.conn, max_lamport)?;
 
         // Durability only needs the final prefix per origin for this commit;
         // intermediate values were evaluated in memory.
@@ -1080,19 +1083,21 @@ impl Replica {
         clock: &mut VersionVector,
         report: &mut ApplyReport,
         pending_usage: &mut PendingUsage,
-    ) -> Result<()> {
+    ) -> Result<u64> {
+        let mut highest = 0u64;
         if pending_usage.ops == 0 {
-            return Ok(());
+            return Ok(highest);
         }
         let mut passes = pending_usage.ops + 1;
         loop {
             let pending = load_pending(conn)?;
             if pending.is_empty() {
-                return Ok(());
+                return Ok(highest);
             }
             let mut progressed = false;
             for (op, encoded_len) in pending {
                 if deps_satisfied(&op.deps, clock) {
+                    highest = highest.max(op.lamport);
                     self.apply_ready(conn, &op, clock, report)?;
                     delete_pending(conn, op.id)?;
                     pending_usage.ops = pending_usage.ops.saturating_sub(1);
@@ -1103,7 +1108,7 @@ impl Replica {
             }
             passes -= 1;
             if !progressed || passes == 0 {
-                return Ok(());
+                return Ok(highest);
             }
         }
     }
@@ -1357,6 +1362,17 @@ fn persist_clock(conn: &Connection, clock: &VersionVector) -> Result<()> {
             counter_to_i64(*counter)?
         ])?;
     }
+    Ok(())
+}
+
+fn advance_lamport(conn: &Connection, lamport: u64) -> Result<()> {
+    if lamport == 0 {
+        return Ok(());
+    }
+    conn.execute(
+        "UPDATE _replicord_state SET lamport = MAX(lamport, ?1) WHERE id = 0",
+        [counter_to_i64(lamport)?],
+    )?;
     Ok(())
 }
 

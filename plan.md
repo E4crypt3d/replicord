@@ -159,7 +159,7 @@ Every received frame is size-limited and fully validated before any transaction 
 | 2026-12-07 | Blocking `MessageStream` trait; no async in core or storage | async traits / tokio core | SQLite is synchronous; network transports adapt with channels. Keeps the dependency graph small (no runtime) and the state machine testable. |
 | 2026-12-07 | Applied log is contiguous per origin; summaries are version vectors with no holes | advertised hole sets | A hole can never be applied, so the log itself stays contiguous. Unapplied operations live only in the bounded pending table and are not advertised. |
 | 2026-12-07 | Dependencies stored row-wise in `_replicord_op_deps` | per-op dependency BLOB | Triggers can append rows inside the business transaction without a re-entrant UDF that reads other tables; the blob encoding would require one. |
-| 2026-12-07 | Lamport derived as `1 + total applied` | stored lamport counter | Strictly increasing in causal order, reconstructible from the clock, one fewer hot-row write per captured operation. |
+| 2026-12-08 | Lamport stored in `_replicord_state`, advanced by capture and apply | derive it as `1 + total applied` | A later local write can tie with an operation it just observed when derived from the applied count; a stored counter updated to at least the observed maximum makes causally later writes strictly greater. |
 | 2026-12-07 | No savepoints around single-row apply statements | savepoint per operation | SQLite rolls back a failed statement atomically, and the default conflict resolution is ABORT. Savepoints remain only for the delete+insert row replacement, which must be all-or-nothing. |
 | 2026-12-07 | Persist the applied clock once per apply transaction | update per operation | Intermediate prefix values exist only in memory during the transaction; durability needs the final value. |
 | 2026-12-07 | LWW winner read from the operation log, including superseded ops | separate per-column version table | The log is the authoritative history; local writes already participate without extra capture statements. Index `(table, pk, lamport, origin, counter)` supports it. |
@@ -198,7 +198,7 @@ Implemented and covered by tests:
   idempotent apply, `BEGIN IMMEDIATE`, durable acknowledgements, stall
   detection, session bounds, and typed aborts.
 - Report-only, per-column LWW, and named custom resolvers; policy is part of
-  the replicated-schema fingerprint. Metadata v1 -> v2 migration.
+  the replicated-schema fingerprint. Metadata v1 -> v2 -> v3 migration, including the stored Lamport counter.
 - TCP, Unix-socket, stdio, and generic `Read + Write` carriers with timeouts
   and frame limits; optional TCP + mutual TLS with pinned self-signed Ed25519
   certificates; optional WebSocket client/server (including `wss`) with

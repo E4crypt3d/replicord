@@ -6,14 +6,15 @@ use replicord_core::{PeerId, WIRE_VERSION};
 use crate::error::{Error, Result};
 
 /// On-disk layout version of the replication metadata tables.
-pub const METADATA_SCHEMA_VERSION: i64 = 2;
+pub const METADATA_SCHEMA_VERSION: i64 = 3;
 
 const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS _replicord_state (
     id              INTEGER PRIMARY KEY CHECK (id = 0),
     peer_id         BLOB    NOT NULL CHECK (length(peer_id) = 32),
     schema_version  INTEGER NOT NULL,
-    protocol_version INTEGER NOT NULL
+    protocol_version INTEGER NOT NULL,
+    lamport         INTEGER NOT NULL DEFAULT 0 CHECK (lamport >= 0)
 ) STRICT;
 
 CREATE TABLE IF NOT EXISTS _replicord_clock (
@@ -77,21 +78,37 @@ CREATE TABLE IF NOT EXISTS _replicord_peers (
 "#;
 
 fn migrate(conn: &Connection, from: i64) -> Result<()> {
-    match from {
-        1 => {
-            let tx = conn.unchecked_transaction()?;
-            tx.execute_batch("ALTER TABLE _replicord_tables ADD COLUMN policy BLOB")?;
-            let default_policy = postcard::to_allocvec(&crate::policy::TablePolicy::default())?;
-            tx.execute("UPDATE _replicord_tables SET policy = ?1", [default_policy])?;
-            tx.execute(
-                "UPDATE _replicord_state SET schema_version = ?1",
-                [METADATA_SCHEMA_VERSION],
-            )?;
-            tx.commit()?;
-            Ok(())
+    let mut version = from;
+    while version < METADATA_SCHEMA_VERSION {
+        match version {
+            1 => {
+                let tx = conn.unchecked_transaction()?;
+                tx.execute_batch("ALTER TABLE _replicord_tables ADD COLUMN policy BLOB")?;
+                let default_policy = postcard::to_allocvec(&crate::policy::TablePolicy::default())?;
+                tx.execute("UPDATE _replicord_tables SET policy = ?1", [default_policy])?;
+                tx.execute("UPDATE _replicord_state SET schema_version = 2", [])?;
+                tx.commit()?;
+                version = 2;
+            }
+            2 => {
+                let tx = conn.unchecked_transaction()?;
+                tx.execute_batch(
+                    "ALTER TABLE _replicord_state ADD COLUMN lamport INTEGER NOT NULL DEFAULT 0",
+                )?;
+                tx.execute(
+                    "UPDATE _replicord_state
+                     SET lamport = COALESCE((SELECT MAX(lamport) FROM _replicord_ops), 0)
+                     WHERE id = 0",
+                    [],
+                )?;
+                tx.execute("UPDATE _replicord_state SET schema_version = 3", [])?;
+                tx.commit()?;
+                version = 3;
+            }
+            other => return Err(Error::MetadataUnsupported { found: other }),
         }
-        other => Err(Error::MetadataUnsupported { found: other }),
     }
+    Ok(())
 }
 
 /// The applied clock and the operation log must agree: every origin's applied
@@ -184,8 +201,8 @@ pub fn initialize(conn: &Connection, peer_id: PeerId) -> Result<()> {
         let tx = conn.unchecked_transaction()?;
         tx.execute_batch(DDL)?;
         tx.execute(
-            "INSERT INTO _replicord_state(id, peer_id, schema_version, protocol_version)
-             VALUES (0, ?1, ?2, ?3)",
+            "INSERT INTO _replicord_state(id, peer_id, schema_version, protocol_version, lamport)
+             VALUES (0, ?1, ?2, ?3, 0)",
             rusqlite::params![
                 peer_id.as_bytes().as_slice(),
                 METADATA_SCHEMA_VERSION,
@@ -265,7 +282,8 @@ pub fn reset_replication_metadata(path: &std::path::Path) -> Result<()> {
          DELETE FROM _replicord_pending;
          DELETE FROM _replicord_conflicts;
          DELETE FROM _replicord_peers;
-         DELETE FROM _replicord_clock;",
+         DELETE FROM _replicord_clock;
+         UPDATE _replicord_state SET lamport = 0 WHERE id = 0;",
     )?;
     tx.execute(
         "INSERT INTO _replicord_clock(origin_id, applied) VALUES (?1, 0)",

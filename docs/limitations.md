@@ -119,5 +119,8 @@ requirements, which are stated in `docs/transports.md`.
   `CounterRegression` error rather than silently reusing counters. Recovery is
   explicit: restore all replicas to the same point, or call
   `reset_replication_metadata` and resynchronize. See `docs/recovery.md`.
-- **Wall-clock time is never used for ordering.** Lamport values are derived from
-  the applied-operation count and are only a deterministic tie-breaker.
+- **Wall-clock time is never used for ordering.** Lamport values are stored,
+  advanced by capture and apply, and used only as a deterministic LWW
+  tie-breaker. A write made after observing another write always has a greater
+  Lamport value, but concurrent writes are ordered arbitrarily and
+  deterministically.

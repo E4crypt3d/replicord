@@ -74,13 +74,13 @@ warnings` and `cargo doc --no-deps` are clean. Not released.
 ## Phase 3 — Conflict resolution
 
 - [x] Deterministic LWW with `(lamport, peer_id, counter)` tie-break, opt-in per table/column.
-- [x] Lamport derived from the applied clock; no clock-based causality.
+- [x] Lamport stored in `_replicord_state`, advanced by capture and apply; a local write after an observed remote write has a greater Lamport value (tested). No clock-based causality.
 - [x] Per-column independent resolution (concurrent updates to different columns both survive).
 - [x] Custom resolver trait with deterministic contract and named registry.
 - [x] Presence LWW for insert/delete; delete beats concurrent update; reinsert after delete works.
 - [x] ReportOnly remains the default; conflicts persisted with reasons.
 - [x] Policy is part of the schema fingerprint; mismatched peers refuse to sync.
-- [x] Metadata v1 -> v2 migration tested from a real old-schema fixture.
+- [x] Metadata v1 -> v2 -> v3 migration tested from a real old-schema fixture, including the stored Lamport counter.
 - [x] Property tests: shuffled LWW delivery is order-independent; report-only convergence for disjoint writers.
 - [x] Tests: same-column tie, different columns, concurrent inserts, delete vs update, reinsert, custom resolver, policy mismatch.
 - [x] fmt/clippy/tests green.
@@ -115,7 +115,7 @@ warnings` and `cargo doc --no-deps` are clean. Not released.
 - [x] Test: history pruning keeps winners, preserves user data, and later syncs still work.
 - [x] Peer progress recorded from acknowledgements only (regression fixed and tested).
 - [x] Corrupted metadata (truncated log, clock ahead) yields typed errors, never silent repair.
-- [x] Metadata v1 -> v2 migration from a real old-schema fixture.
+- [x] Metadata v1 -> v3 migration from a real old-schema fixture, including the stored Lamport column.
 - [x] Bounded pending (count and bytes), origins, dependencies, values, rows, frames, and batches.
 - [x] Export stops at the frame byte budget, so large values cross in several batches instead of materializing one oversized in-memory batch.
 - [x] Per-table SQL built once, prepared-statement reuse, and borrowed query parameters on the write and apply paths.

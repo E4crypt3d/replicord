@@ -26,16 +26,22 @@ not a promise for a particular application.
 | Path | Rows/ops | Time | Rate |
 |---|---|---|---|
 | Raw SQLite insert | 20,000 | 0.048–0.059 s | 338,000–420,000 rows/s |
-| Captured insert (triggers + log) | 20,000 | 1.01–1.03 s | 19,400–19,900 rows/s |
-| Incremental export | 20,000 ops | 0.039–0.055 s | 360,000–516,000 ops/s |
-| Idempotent apply | 20,000 ops | 0.97–1.10 s | 18,200–20,600 ops/s |
+| Captured insert (triggers + log) | 20,000 | 1.16–1.19 s | 16,800–17,300 rows/s |
+| Incremental export | 20,000 ops | 0.031–0.055 s | 360,000–646,000 ops/s |
+| Idempotent apply | 20,000 ops | 1.12–1.22 s | 16,400–17,800 ops/s |
 
-The same benchmark before per-table SQL caching and borrowed statement
-parameters measured 1.13 s captured and 1.11 s apply. The difference is within
-this machine's run-to-run spread; treat the change as neutral-to-modest rather
-than a claimed speedup. It does remove one SQL string allocation and one owned
-value copy per operation, which matters more for large text and blobs than for
-the small rows measured here.
+Storing and advancing the Lamport counter in `_replicord_state` costs roughly
+15% of capture throughput compared with the previous derived value (about
+1.03 s). That is the price of the ordering guarantee: without the stored
+counter, a local write made immediately after observing a remote write could
+tie with the observed operation instead of outranking it. Apply also raises the
+counter to the highest applied value, which adds one update per batch, not per
+operation.
+
+Per-table SQL caching and borrowed statement parameters remain in place. Their
+effect is within this machine's run-to-run spread for small rows, but they
+remove one SQL string allocation and one owned value copy per operation, which
+matters for large text and blobs.
 
 ## Where the time goes
 
@@ -50,7 +56,8 @@ transaction:
    and next Lamport value;
 2. one `_replicord_op_deps` insert selecting every origin with applied work;
 3. one `_replicord_clock` update;
-4. one `replicord_encode_row` UDF call that converts and postcard-encodes every
+4. one `_replicord_state` Lamport increment;
+5. one `replicord_encode_row` UDF call that converts and postcard-encodes every
    replicated column.
 
 Apply adds the data-table write, the `_replicord_ops` insert, one dependency
@@ -65,13 +72,13 @@ origins:
 
 | Known origins | Captured inserts/s |
 |---|---|
-| 2 (self + one peer) | ~19,200 |
-| 6 | ~12,900 |
-| 21 | ~12,750 |
+| 2 (self + one peer) | ~17,300 |
+| 6 | ~16,100 |
+| 21 | ~11,500–13,400 |
 
-The step from 2 to 6 origins is real; beyond that, fixed statement overhead
-dominates in this range. A mesh with hundreds of active origins would spend
-most of its write budget on dependency rows. Reducing that requires a compact
+The decline from 2 to 21 origins is real; run-to-run spread is wider than the
+2-to-6 step. A mesh with hundreds of active origins would spend most of its
+write budget on dependency rows. Reducing that requires a compact
 encoded version vector per operation or a sparse causal summary, which is a
 future format change, not a tuning flag. Until then, bound the number of
 long-lived origins that write to the same replicated tables.
@@ -96,8 +103,11 @@ policy is registered; ReportOnly-only databases do not pay its write cost.
 
 - The applied clock is written once per transaction with its final value, not
   once per operation.
-- Lamport time is derived from the applied clock instead of being stored, which
-  removes one row write per captured operation. The derivation scans the clock
+- Lamport time is stored in the single `_replicord_state` row and advanced by
+  both capture and apply. This costs one hot-row update per captured operation
+  but guarantees that a write made after observing a remote operation wins over
+  it; deriving it from the applied count allowed a causally later local write
+  to tie with the operation it had just observed. The derivation scans the clock
   table, whose size is the number of known origins.
 - Dependency vectors are stored row-wise. They are the price of exact missing
   dependency detection across more than two peers.

@@ -40,8 +40,10 @@ First implementation of the replication engine.
   ping/pong, close handling, and masking; usable over TLS for `wss`.
 - Cloudflare Worker relay example that forwards WebSocket messages to a TCP
   listener with backpressure and an optional shared token.
-- Metadata versioning with a v1 -> v2 migration; open-time clock/log
-  consistency check; peer-aware history pruning; metadata reset for recovery.
+- Metadata versioning with a v1 -> v2 -> v3 migration (v3 stores the Lamport
+  counter so a write made after observing a remote write always outranks it);
+  open-time clock/log consistency check; peer-aware history pruning; metadata
+  reset for recovery.
 - In-memory transport, fault injection, property tests for shuffled delivery
   and LWW order independence, and hostile-frame fuzzing.
 - End-to-end tests with independent file databases over loopback TCP, Unix

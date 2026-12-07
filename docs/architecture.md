@@ -43,10 +43,12 @@ row-wise entries in `_replicord_op_deps` (capture) or from the wire (apply).
 An operation is applied only when every dependency is satisfied, otherwise it
 is parked in `_replicord_pending`, keyed by its identity so duplicates collapse.
 
-Lamport time is derived as `1 + total applied operations`, which is strictly
-increasing in causal order and reconstructible from the clock, so it costs no
-extra row write. It is reserved for deterministic last-writer-wins tie-breaks;
-causality always comes from the dependency vector.
+Lamport time is stored in `_replicord_state`. Capture increments it with each
+operation in the same trigger; apply raises it to at least the highest applied
+operation's Lamport value. A local write made after observing a remote operation
+therefore always receives a greater timestamp, and the value remains strictly
+increasing in causal order. It is reserved for deterministic last-writer-wins
+tie-breaks; causality always comes from the dependency vector.
 
 ## Conflict resolution
 

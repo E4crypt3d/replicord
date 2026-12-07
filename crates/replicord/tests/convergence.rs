@@ -1,6 +1,6 @@
 use replicord::{
-    ConflictPolicy, PeerId, Replica, ReplicaConfig, Resolution, ResolveContext, SqlValue,
-    TablePolicy, VersionVector,
+    Change, ConflictPolicy, Op, OpId, PeerId, Replica, ReplicaConfig, Resolution, ResolveContext,
+    SqlValue, TablePolicy, VersionVector,
 };
 
 fn peer(byte: u8) -> PeerId {
@@ -253,7 +253,6 @@ fn metadata_version_one_is_migrated_forward() {
             CREATE TABLE _replicord_state (
                 id INTEGER PRIMARY KEY CHECK (id = 0),
                 peer_id BLOB NOT NULL CHECK (length(peer_id) = 32),
-                lamport INTEGER NOT NULL CHECK (lamport >= 0),
                 schema_version INTEGER NOT NULL,
                 protocol_version INTEGER NOT NULL
             ) STRICT;
@@ -312,8 +311,8 @@ fn metadata_version_one_is_migrated_forward() {
         )
         .expect("v1 schema");
         conn.execute(
-            "INSERT INTO _replicord_state(id, peer_id, lamport, schema_version, protocol_version)
-             VALUES (0, ?1, 0, 1, 1)",
+            "INSERT INTO _replicord_state(id, peer_id, schema_version, protocol_version)
+             VALUES (0, ?1, 1, 1)",
             [id.as_bytes().as_slice()],
         )
         .expect("state");
@@ -333,11 +332,98 @@ fn metadata_version_one_is_migrated_forward() {
             |row| row.get(0),
         )
         .expect("version");
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
 
     replica.connection().execute_batch(SCHEMA).expect("schema");
     let meta = replica.register_table("notes").expect("register");
     assert_eq!(meta.policy, TablePolicy::report_only());
     insert_note(&replica, 1, "after migration");
     assert_eq!(body(&replica, 1), Some("after migration".to_owned()));
+}
+
+#[test]
+fn a_local_write_after_an_observed_remote_write_has_a_greater_lamport() {
+    let a = replica(peer(1), TablePolicy::report_only());
+    let b_id = peer(2);
+    let remote = Op {
+        id: OpId::new(b_id, 1),
+        deps: VersionVector::new(),
+        lamport: 1_000_000,
+        table: "notes".into(),
+        pk: vec![SqlValue::Integer(99)],
+        change: Change::Insert {
+            row: vec![
+                SqlValue::Integer(99),
+                SqlValue::Text("from a distant peer".into()),
+                SqlValue::Null,
+            ],
+        },
+    };
+    a.apply_ops(&[remote]).expect("remote applies");
+    insert_note(&a, 1, "written after observing it");
+
+    let ops = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
+    let local = ops
+        .iter()
+        .find(|op| op.id.origin == a.peer_id())
+        .expect("local op");
+    assert!(
+        local.lamport > 1_000_000,
+        "local lamport {} did not exceed the observed remote lamport",
+        local.lamport
+    );
+}
+
+#[test]
+fn lamport_survives_reopen_and_resets_with_metadata() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("lamport.db");
+    let id = peer(11);
+    let remote = Op {
+        id: OpId::new(peer(12), 1),
+        deps: VersionVector::new(),
+        lamport: 500_000,
+        table: "notes".into(),
+        pk: vec![SqlValue::Integer(7)],
+        change: Change::Insert {
+            row: vec![
+                SqlValue::Integer(7),
+                SqlValue::Text("remote".into()),
+                SqlValue::Null,
+            ],
+        },
+    };
+    {
+        let mut replica = Replica::open(&path, ReplicaConfig::new(id)).expect("open first time");
+        replica.connection().execute_batch(SCHEMA).expect("schema");
+        replica
+            .register_table_with_policy("notes", TablePolicy::report_only())
+            .expect("register");
+        replica.apply_ops(&[remote]).expect("remote applies");
+        insert_note(&replica, 1, "before restart");
+    }
+
+    {
+        let replica = Replica::open(&path, ReplicaConfig::new(id)).expect("reopen");
+        insert_note(&replica, 2, "after restart");
+        let ops = replica
+            .ops_after(&VersionVector::new(), 10, usize::MAX)
+            .expect("ops");
+        let local = ops
+            .iter()
+            .find(|op| op.id.origin == id && op.lamport > 500_000)
+            .expect("restart preserved the Lamport ceiling");
+        assert!(local.lamport > 500_000);
+    }
+
+    replicord::reset_replication_metadata(&path).expect("reset");
+    let replica = Replica::open(&path, ReplicaConfig::new(id)).expect("after reset");
+    insert_note(&replica, 3, "after reset");
+    let ops = replica
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
+    assert_eq!(ops.len(), 1);
+    assert_eq!(ops[0].lamport, 1);
 }
