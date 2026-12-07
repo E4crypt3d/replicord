@@ -106,7 +106,9 @@ requirements, which are stated in `docs/transports.md`.
   operations already applied by every known peer, retains a window per origin,
   and keeps the winning operation of rows under resolved policies. Call it with
   a deliberate `PrunePolicy`; a peer that has not reported progress blocks
-  pruning.
+  pruning. A replica that has never synchronized is not known, so it cannot
+  lower the safe prefix: bootstrap new replicas before pruning, or retain enough
+  history for them.
 - **Transport security is the application's choice.** Plain TCP, Unix-socket,
   stdio, and any `Read + Write` carrier are built in and unauthenticated.
   Enable `tls` for mutual TLS with pinned certificates, or `websocket` for

@@ -50,6 +50,13 @@ Pruning consults every known peer's last acknowledged prefix and only removes
 operations below the minimum. A peer with no recorded progress blocks pruning
 entirely (the safe prefix is zero). This is deliberate.
 
+Pruning is not compatible with history-free onboarding. A replica that has never
+synchronized is not in `_replicord_peers`, so it does not lower the safe prefix:
+if every known peer is caught up, pruning can discard operations that a new
+replica would need to build the current state. Bootstrap new replicas before
+pruning, keep a retention window large enough for expected onboarding, or seed a
+new replica from a backup of an existing one.
+
 ## Pruning history
 
 ```rust
