@@ -74,8 +74,8 @@ First implementation of the replication engine.
   recovery and log consistency on reopen. These are process-kill tests, not
   power-loss tests.
 - `Replica::rekey` gives a consistent database copy a new identity for manual
-  onboarding. It is not a synchronization path and must not be used on a live
-  writer.
+  onboarding. It refuses an identity that already authored operations in the
+  copy. It is not a synchronization path and must not be used on a live writer.
 - A session whose peer needs a pruned prefix aborts both sides with
   `HistoryPruned` instead of leaving the peer waiting.
 - Metadata v4 records the per-origin pruning boundary, so `ops_after` rejects a

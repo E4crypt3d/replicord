@@ -206,6 +206,14 @@ impl Replica {
             return Ok(());
         }
         let tx = ImmediateTx::begin(&self.conn)?;
+        let used: bool = tx.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM _replicord_ops WHERE origin_id = ?1)",
+            [peer_id.as_bytes().as_slice()],
+            |row| row.get(0),
+        )?;
+        if used {
+            return Err(Error::IdentityInUse(peer_id.to_hex()));
+        }
         tx.conn.execute(
             "UPDATE _replicord_state SET peer_id = ?1 WHERE id = 0",
             [peer_id.as_bytes().as_slice()],

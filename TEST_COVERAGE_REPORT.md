@@ -5,7 +5,7 @@ coverage tool (`cargo-llvm-cov`, tarpaulin) was available in this environment.
 
 ## Summary
 
-- 174 `#[test]` functions across 30 test binaries and unit-test modules.
+- 175 `#[test]` functions across 30 test binaries and unit-test modules.
 - 2 property tests with randomized seeds and delivery orders.
 - 3 proptest fuzz properties over arbitrary frame bytes and envelopes.
 - End-to-end tests over in-memory channels, loopback TCP, Unix sockets, mutual

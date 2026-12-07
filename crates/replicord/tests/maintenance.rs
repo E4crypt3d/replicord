@@ -346,3 +346,27 @@ fn a_consistent_copy_can_be_rekeyed_as_a_new_replica() {
         );
     }
 }
+
+#[test]
+fn rekey_refuses_an_identity_that_already_authored_history() {
+    use replicord::{Change, Op, OpId, SqlValue, VersionVector};
+
+    let replica = replica(peer(51), TablePolicy::report_only());
+    let author = peer(52);
+    replica
+        .apply_ops(&[Op {
+            id: OpId::new(author, 1),
+            deps: VersionVector::new(),
+            lamport: 1,
+            table: "notes".into(),
+            pk: vec![SqlValue::Integer(1)],
+            change: Change::Insert {
+                row: vec![SqlValue::Integer(1), SqlValue::Text("body".into())],
+            },
+        }])
+        .expect("apply");
+    let mut copy = replica;
+    let error = copy.rekey(author).expect_err("identity is in use");
+    assert!(error.to_string().contains("already authored"), "{error}");
+    assert_eq!(copy.peer_id(), peer(51));
+}

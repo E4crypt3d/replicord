@@ -69,6 +69,9 @@ pub enum Error {
         retained_from: u64,
     },
 
+    #[error("replica identity {0} already authored history in this database")]
+    IdentityInUse(String),
+
     #[error("no resolver registered under the name `{0}`")]
     UnknownResolver(String),
 
