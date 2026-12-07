@@ -55,8 +55,9 @@ First implementation of the replication engine.
 - Export and pending buffers are bounded in bytes as well as operation count;
   a parked operation that cannot fit the byte budget is refused with a typed
   resource-limit error.
-- Per-table SQL is built once, prepared statements are reused, and query
-  parameters borrow text and blob values instead of copying them.
+- Per-table SQL is built once, the prepared-statement cache holds up to 128
+  statements for wide schemas, and query parameters borrow text and blob values
+  instead of copying them.
 - Bounds on remembered peer progress (`max_known_peers`) and paged conflict
   reads (`conflicts_page`) so neither table can be loaded or grown without a
   ceiling.

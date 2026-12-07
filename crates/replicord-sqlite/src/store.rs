@@ -137,7 +137,7 @@ impl Replica {
     ) -> Result<Self> {
         check_sqlite_version()?;
         conn.busy_timeout(config.busy_timeout)?;
-        conn.set_prepared_statement_cache_capacity(32);
+        conn.set_prepared_statement_cache_capacity(128);
         if config.synchronous == Synchronous::Full {
             conn.pragma_update(None, "synchronous", "FULL")?;
         }
@@ -385,7 +385,7 @@ impl Replica {
     /// Loads every conflict. Use [`Replica::conflicts_page`] when the table may
     /// be large.
     pub fn conflicts(&self) -> Result<Vec<ConflictRecord>> {
-        let mut statement = self.conn.prepare(
+        let mut statement = self.conn.prepare_cached(
             "SELECT id, op_origin, op_counter, table_name, pk, column_name, reason
              FROM _replicord_conflicts ORDER BY id",
         )?;
@@ -409,7 +409,7 @@ impl Replica {
             return Ok(Vec::new());
         }
         let after = after_id.unwrap_or(0);
-        let mut statement = self.conn.prepare(
+        let mut statement = self.conn.prepare_cached(
             "SELECT id, op_origin, op_counter, table_name, pk, column_name, reason
              FROM _replicord_conflicts WHERE id > ?1 ORDER BY id LIMIT ?2",
         )?;
@@ -467,7 +467,7 @@ impl Replica {
             }
             let from = peer.get(&origin);
             let take = (limit - result.len()).min(per_origin);
-            let mut statement = self.conn.prepare(
+            let mut statement = self.conn.prepare_cached(
                 "SELECT counter, lamport, table_name, pk, kind, column_name, before_val, after_val
                  FROM _replicord_ops
                  WHERE origin_id = ?1 AND counter > ?2 AND counter <= ?3
@@ -1527,8 +1527,9 @@ fn pending_usage(conn: &Connection) -> Result<PendingUsage> {
 }
 
 fn load_pending(conn: &Connection) -> Result<Vec<(Op, usize)>> {
-    let mut statement =
-        conn.prepare("SELECT op, length(op) FROM _replicord_pending ORDER BY origin_id, counter")?;
+    let mut statement = conn.prepare_cached(
+        "SELECT op, length(op) FROM _replicord_pending ORDER BY origin_id, counter",
+    )?;
     let rows = statement
         .query_map([], |row| {
             Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))

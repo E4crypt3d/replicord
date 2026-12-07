@@ -28,7 +28,7 @@ not a promise for a particular application.
 | Raw SQLite insert | 20,000 | 0.048–0.073 s | 274,000–420,000 rows/s |
 | Captured insert (triggers + log) | 20,000 | 1.03–1.19 s | 16,800–19,000 rows/s |
 | Incremental export | 20,000 ops | 0.031–0.055 s | 360,000–646,000 ops/s |
-| Idempotent apply | 20,000 ops | 1.01–1.22 s | 16,400–19,700 ops/s |
+| Idempotent apply | 20,000 ops | 0.93–1.22 s | 16,400–21,500 ops/s |
 
 Storing and advancing the Lamport counter in `_replicord_state` adds one hot-row
 update per captured operation. On this shared VM the effect sits inside the
@@ -112,9 +112,9 @@ policy is registered; ReportOnly-only databases do not pay its write cost.
   table, whose size is the number of known origins.
 - Dependency vectors are stored row-wise. They are the price of exact missing
   dependency detection across more than two peers.
-- Apply validates everything before the transaction starts, caches prepared
-  statements, and borrows values instead of copying text and blobs into owned
-  `rusqlite::Value`s.
+- Apply validates everything before the transaction starts, caches up to 128
+  prepared statements, and borrows values instead of copying text and blobs
+  into owned `rusqlite::Value`s.
 - The pending queue keeps a cached `(count, bytes)` budget for the duration of
   one apply transaction, so a large queue cannot turn into quadratic scans.
 
