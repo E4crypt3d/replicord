@@ -444,6 +444,10 @@ impl Replica {
     }
 
     /// Incremental export: operations this replica holds that `peer` does not.
+    ///
+    /// Returns [`Error::HistoryPruned`] when the peer needs an operation below
+    /// the prefix this replica has retained. Sending the remaining suffix would
+    /// not be applicable, so the caller must seed the peer instead.
     pub fn ops_after(
         &self,
         peer: &VersionVector,

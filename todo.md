@@ -5,7 +5,7 @@ Mark an item `[x]` only with evidence (test output, command, or file present). N
 
 **Status 2026-12-08:** Phases 1–6 are implemented except release. The remaining
 items below are planned improvements, external blockers and process checks, not
-stubs. `cargo test --workspace --all-features` runs 155 integration/unit tests
+stubs. `cargo test --workspace --all-features` runs 173 integration/unit tests
 plus doctests; `cargo clippy --workspace --all-targets --all-features -- -D
 warnings` and `cargo doc --no-deps` are clean. Not released.
 
@@ -81,7 +81,7 @@ warnings` and `cargo doc --no-deps` are clean. Not released.
 - [x] Presence LWW for insert/delete; delete beats concurrent update; reinsert after delete works.
 - [x] ReportOnly remains the default; conflicts persisted with reasons.
 - [x] Policy is part of the schema fingerprint; mismatched peers refuse to sync.
-- [x] Metadata v1 -> v2 -> v3 migration tested from a real old-schema fixture, including the stored Lamport counter.
+- [x] Metadata v1 -> v2 -> v3 -> v4 migration tested from a real old-schema fixture, including the stored Lamport counter.
 - [x] Property tests: shuffled LWW delivery is order-independent; report-only convergence for disjoint writers.
 - [x] Tests: same-column tie, different columns, concurrent inserts, delete vs update, reinsert, custom resolver, policy mismatch.
 - [x] fmt/clippy/tests green.
@@ -117,25 +117,35 @@ warnings` and `cargo doc --no-deps` are clean. Not released.
 - [x] Test: history pruning keeps winners, preserves user data, and later syncs still work.
 - [x] Peer progress recorded from acknowledgements only (regression fixed and tested).
 - [x] Corrupted metadata (truncated log, clock ahead) yields typed errors, never silent repair.
-- [x] Metadata v1 -> v3 migration from a real old-schema fixture, including the stored Lamport column.
+- [x] Metadata v1 -> v4 migration from a real old-schema fixture, including the stored Lamport column and the pruning-boundary table.
 - [x] Bounded pending (count and bytes), origins, remembered peers, dependencies, values, rows, frames, and batches.
 - [x] Paged conflict reads so a large conflict table is not loaded in one call.
 - [x] Export stops at the frame byte budget, so large values cross in several batches instead of materializing one oversized in-memory batch.
 - [x] Per-table SQL built once, prepared-statement reuse, and borrowed query parameters on the write and apply paths.
 - [x] Two-people offline-edit/restart e2e and randomized four-peer mesh stress test with restarts.
-- [x] System SQLite build (`--no-default-features`) compiles; runtime guard requires SQLite >= 3.45.0.
-- [x] Criterion-style measurement with hardware, command, and medians in `docs/performance.md`.
+- [x] System SQLite (`--no-default-features`) runs the full test suite on 3.46.1; runtime guard requires SQLite >= 3.45.0.
+- [x] Measured harness with hardware, command, ranges, and medians in `docs/performance.md` and `BENCHMARK_RESULTS.md`.
 - [x] `cargo deny` configuration and license CI job.
 - [ ] Old-peer <-> new-peer synchronization fixture. Requires a published previous protocol version; none exists yet.
-- [x] Rust 1.89.0 (declared MSRV) passes `cargo +1.89.0 test --workspace --all-features`. System-SQLite build (`--no-default-features`) compiles; linked system SQLite is 3.46.1 (>= 3.45 guard). Latest stable 1.100.1 and the two preceding releases were not available locally.
+- [x] Rust 1.89.0 (declared MSRV) passes `cargo +1.89.0 test --workspace --all-features`. System-SQLite `--no-default-features` runs the full suite on 3.46.1 (>= 3.45 guard). The local stable is 1.99.1; other stable releases were not installed.
 - [ ] True power-loss testing (the crash test simulates process failure, not storage loss).
+- [x] Snapshot onboarding design with safety conditions and required tests (`docs/snapshot.md`); implementation not started.
+- [x] 300-second three-peer file-backed soak with exact convergence (273k rounds, 18.5 MiB RSS).
+- [x] Process-kill (SIGKILL) tests before and after commit; two-process write-lock test.
+- [x] Disk-full (page limit), read-only connection, and expired-certificate tests.
+- [x] 60-second `cargo-fuzz` run on `Message::decode` (1.53M inputs, no crash).
+- [x] Wire fixtures freeze handshake, operation, ack, done, and abort bytes.
+- [x] Unresolved/non-binary primary-key collation rejection.
+- [x] In-process custom resolver panics become typed errors and roll back.
+- [x] `cargo deny check advisories bans licenses sources` passes locally.
+- [x] Miri on `replicord-core --lib` (19 tests).
 
 ## Phase 6 — Public release
 
 - [x] README with status, guarantees, quick start, and limits.
 - [x] `docs/architecture.md`, `protocol.md`, `conflicts.md`, `security.md`, `transports.md`, `recovery.md`, `limitations.md`, `performance.md`.
 - [x] Runnable examples: two peers, offline reconnection, custom conflict resolution, TCP, WebSocket, query plans, and performance.
-- [x] CI: fmt, clippy (all features), tests (default and all features), MSRV check, license check.
+- [x] CI: fmt, clippy (all features), tests (default, all features, system SQLite), MSRV, docs with warnings denied, licenses/bans/sources/advisories, Miri for the core, fuzzing, and macOS/Windows test jobs.
 - [x] CHANGELOG with scope and upgrade notes.
 - [x] `cargo doc --no-deps` clean; `missing_docs` warning enabled and satisfied across the workspace.
 - [ ] Publish to crates.io after an external review; not claimed production-ready.
