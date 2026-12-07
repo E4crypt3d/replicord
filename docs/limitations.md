@@ -39,9 +39,10 @@ requirements, which are stated in `docs/transports.md`.
    migration and register again. Peers with different replicated schemas
    refuse to synchronize.
 7. **Dropping or renaming a replicated table requires unregistering it first.**
-   `Replica::unregister_table` removes the capture triggers and registration
-   but keeps existing operations. Do this on every replica before dropping the
-   table, then register the replacement if one exists. A peer that still has
+   `Replica::unregister_table` removes the capture triggers, registration, and
+   any parked operations for the table, but keeps its logged history. Do this
+   on every replica before dropping the table, then register the replacement if
+   one exists. A peer that still has
    the table registered will refuse to synchronize after the fingerprint
    changes.
 

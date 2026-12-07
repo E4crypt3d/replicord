@@ -249,3 +249,37 @@ fn missing_capture_triggers_are_reinstalled_on_open() {
         .expect("insert");
     assert_eq!(replica.local_counter().expect("counter"), 1);
 }
+
+#[test]
+fn unregistering_a_table_drops_its_parked_operations() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("unregister-pending.db");
+    let id = peer(11);
+    let mut replica = Replica::open(&path, ReplicaConfig::new(id)).expect("open");
+    replica
+        .connection()
+        .execute_batch("CREATE TABLE tmp (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)")
+        .expect("schema");
+    replica.register_table("tmp").expect("register");
+
+    let origin = peer(12);
+    let mut deps = replicord::VersionVector::new();
+    deps.observe(origin, 1);
+    let parked = replicord::Op {
+        id: replicord::OpId::new(origin, 2),
+        deps,
+        lamport: 2,
+        table: "tmp".into(),
+        pk: vec![replicord::SqlValue::Integer(1)],
+        change: replicord::Change::Insert {
+            row: vec![
+                replicord::SqlValue::Integer(1),
+                replicord::SqlValue::Blob(vec![1, 2, 3]),
+            ],
+        },
+    };
+    replica.apply_ops(&[parked]).expect("park");
+    assert_eq!(replica.pending_count().expect("pending"), 1);
+    replica.unregister_table("tmp").expect("unregister");
+    assert_eq!(replica.pending_count().expect("pending"), 0);
+}

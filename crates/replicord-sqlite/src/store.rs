@@ -326,6 +326,11 @@ impl Replica {
     pub fn unregister_table(&mut self, table: &str) -> Result<bool> {
         let tx = ImmediateTx::begin(&self.conn)?;
         capture::drop_capture_triggers(tx.conn, table)?;
+        for (op, _) in load_pending(tx.conn)? {
+            if op.table == table {
+                delete_pending(tx.conn, op.id)?;
+            }
+        }
         let deleted = tx.conn.execute(
             "DELETE FROM _replicord_tables WHERE table_name = ?1",
             [table],

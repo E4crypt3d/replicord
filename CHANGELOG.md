@@ -63,8 +63,9 @@ First implementation of the replication engine.
   ceiling.
 - Decoding rejects trailing bytes after a valid message envelope instead of
   silently ignoring them.
-- `Replica::unregister_table` removes capture triggers and registration before
-  a table is dropped or renamed, without deleting its history.
+- `Replica::unregister_table` removes capture triggers, registration, and
+  parked operations for a table before it is dropped or renamed, without
+  deleting its logged history.
 - Opening a database reinstalls missing capture triggers, so a dropped trigger
   cannot silently stop capturing writes.
 - Duplicate or parked operations can no longer advance the local Lamport
