@@ -61,8 +61,8 @@ modified. They are outside this audit except for the contract we rely on:
 | Tool | Availability | Result / limitation |
 |---|---|---|
 | `cargo clippy -D warnings` | installed | clean |
-| `cargo miri` | installed; needs nightly | SQLite FFI is not supported by Miri (foreign functions); only `replicord-core` is a candidate |
-| AddressSanitizer / ThreadSanitizer | no nightly toolchain; not run | not measured |
+| `cargo miri` | nightly 1.102; core lib passes | SQLite FFI is not supported by Miri (foreign functions); only `replicord-core` is a candidate |
+| AddressSanitizer / ThreadSanitizer | not run | not measured |
 | Loom | not applicable | no custom synchronization primitive and no shared mutable state |
 | `cargo-geiger` | not installed | unsafe count verified by grep and `forbid` |
 | `cargo-audit` | not installed | dependency advisories not checked here |
