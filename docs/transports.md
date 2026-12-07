@@ -126,10 +126,17 @@ outside replicated rows or use a TCP tunnel instead. Also set
 `SyncConfig::max_ops_per_batch` low enough that a batch fits the same limit; the
 sender already trims batches with `fit_frame`.
 
-The Worker's TCP `connect()` must reach a plaintext Replicord listener (or a TLS
-one if you add TLS in the Worker). Keep the origin behind a firewall or
-Cloudflare Tunnel and require the bearer token; the Worker is the only public
-surface.
+The Worker must echo `Sec-WebSocket-Protocol: replicord/1`; the example checks
+the request and returns it on the upgrade response. Without that header the
+client rejects the handshake.
+
+The Worker's TCP `connect()` must reach a plaintext Replicord listener. Setting
+`secureTransport: "on"` makes the Worker validate the origin's public
+certificate, but Replicord's `listen` requires a client certificate that a Worker
+cannot present. Use a plaintext origin on a private network or Tunnel, or
+terminate Replicord's mutual TLS in a component that can present a client
+certificate. Keep the origin behind a firewall and require the bearer token; the
+Worker is the only public surface.
 
 ## Any tunnel
 
