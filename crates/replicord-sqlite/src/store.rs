@@ -1162,7 +1162,15 @@ impl Replica {
             }
             let mut progressed = false;
             for (op, encoded_len) in pending {
-                if deps_satisfied(&op.deps, clock) {
+                if op.id.counter <= clock.get(&op.id.origin) {
+                    // The same operation arrived in this batch and was applied
+                    // before the parked copy was drained.
+                    delete_pending(conn, op.id)?;
+                    pending_usage.ops = pending_usage.ops.saturating_sub(1);
+                    pending_usage.bytes = pending_usage.bytes.saturating_sub(encoded_len);
+                    report.duplicates += 1;
+                    progressed = true;
+                } else if deps_satisfied(&op.deps, clock) {
                     highest = highest.max(self.apply_ready(conn, &op, clock, report)?);
                     delete_pending(conn, op.id)?;
                     pending_usage.ops = pending_usage.ops.saturating_sub(1);

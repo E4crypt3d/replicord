@@ -5,7 +5,7 @@ Mark an item `[x]` only with evidence (test output, command, or file present). N
 
 **Status 2026-12-08:** Phases 1–6 are implemented except release. The remaining
 items below are planned improvements, external blockers and process checks, not
-stubs. `cargo test --workspace --all-features` runs 151 integration/unit tests
+stubs. `cargo test --workspace --all-features` runs 152 integration/unit tests
 plus doctests; `cargo clippy --workspace --all-targets --all-features -- -D
 warnings` and `cargo doc --no-deps` are clean. Not released.
 

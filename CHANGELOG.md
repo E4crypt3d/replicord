@@ -69,6 +69,8 @@ First implementation of the replication engine.
   cannot silently stop capturing writes.
 - Duplicate or parked operations can no longer advance the local Lamport
   clock; only operations that are actually logged raise it.
+- A parked operation that also arrives in the same batch is recognized as a
+  duplicate instead of aborting the batch on a counter mismatch.
 - Capture tests for quoted/Unicode identifiers, primary-key moves, no-op
   writes, boundary values, and invalid UTF-8 rollback.
 - Runnable TCP and WebSocket two-peer examples.

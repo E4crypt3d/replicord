@@ -289,3 +289,27 @@ fn the_export_limit_is_global_across_origins() {
     assert_eq!(count(&a), 4);
     assert_eq!(count(&b), 4);
 }
+
+#[test]
+fn a_parked_operation_that_arrives_in_the_same_batch_is_not_applied_twice() {
+    let mut replica =
+        Replica::open_in_memory(ReplicaConfig::new(PeerId::from_bytes([15; 32]))).expect("open");
+    replica
+        .connection()
+        .execute_batch("CREATE TABLE blobs (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)")
+        .expect("schema");
+    replica
+        .register_table_with_policy("blobs", TablePolicy::report_only())
+        .expect("register");
+
+    let origin = PeerId::from_bytes([16; 32]);
+    let first = buffered_op(origin, 1, 8);
+    let second = buffered_op(origin, 2, 8);
+    // Park the second operation, then deliver both in one batch.
+    replica.apply_ops(&[second.clone()]).expect("park");
+    assert_eq!(replica.pending_count().expect("pending"), 1);
+    let report = replica.apply_ops(&[first, second]).expect("apply both");
+    assert_eq!(report.applied, 2, "{report:?}");
+    assert_eq!(report.duplicates, 1, "{report:?}");
+    assert_eq!(replica.pending_count().expect("pending"), 0);
+}
