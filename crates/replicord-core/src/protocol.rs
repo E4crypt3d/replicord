@@ -139,17 +139,28 @@ impl Message {
         if frame.len() < MAGIC.len() + 2 {
             return Err(Error::InvalidFrame("frame shorter than envelope".into()));
         }
-        if frame[..MAGIC.len()] != MAGIC {
+        let magic = frame
+            .get(..MAGIC.len())
+            .ok_or_else(|| Error::InvalidFrame("frame shorter than envelope".into()))?;
+        if magic != MAGIC {
             return Err(Error::InvalidFrame("bad magic prefix".into()));
         }
-        let version = u16::from_le_bytes([frame[4], frame[5]]);
+        let version = u16::from_le_bytes(
+            frame
+                .get(4..6)
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(|| Error::InvalidFrame("frame shorter than envelope".into()))?,
+        );
         if version != WIRE_VERSION {
             return Err(Error::IncompatibleProtocol {
                 local: WIRE_VERSION,
                 remote: version,
             });
         }
-        let message: Message = postcard::from_bytes(&frame[6..])?;
+        let body = frame
+            .get(6..)
+            .ok_or_else(|| Error::InvalidFrame("frame shorter than envelope".into()))?;
+        let message: Message = postcard::from_bytes(body)?;
         message.validate()?;
         Ok(message)
     }

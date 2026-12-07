@@ -71,7 +71,7 @@ proptest! {
         for replica in &replicas {
             ops.extend(
                 replica
-                    .ops_after(&VersionVector::new(), 10_000)
+                    .ops_after(&VersionVector::new(), 10_000, usize::MAX)
                     .expect("export"),
             );
         }
@@ -164,7 +164,7 @@ proptest! {
 
         let mut ops: Vec<replicord::Op> = Vec::new();
         for replica in &peers {
-            ops.extend(replica.ops_after(&VersionVector::new(), 10_000).expect("ops"));
+            ops.extend(replica.ops_after(&VersionVector::new(), 10_000, usize::MAX).expect("ops"));
         }
 
         let mut first = ops.clone();

@@ -1,7 +1,8 @@
 # Transports
 
-The replication engine talks to a `MessageStream`: two methods that send and
-receive one opaque frame, plus an optional proven identity.
+Replicord never opens a socket itself. The sync driver talks to a
+`MessageStream`: send one opaque frame, receive one opaque frame, and optionally
+report a peer identity proven by the transport.
 
 ```rust
 pub trait MessageStream {
@@ -11,64 +12,157 @@ pub trait MessageStream {
 }
 ```
 
-The core never performs I/O. SQLite is synchronous and the driver is blocking,
-so there is no async runtime in the dependency graph.
+Frame boundaries matter only to the transport. A frame is a 32-bit little-endian
+length followed by the encoded `Message`; the length is checked against
+`max_frame_bytes` before allocation. Because the stream is length-prefixed,
+tunnels may split, coalesce, or buffer bytes arbitrarily as long as they do not
+reorder them.
 
-## Included
+## Choose a carrier
 
-### Length-delimited framing
+| Carrier | API | Feature | Notes |
+|---|---|---|---|
+| Any `Read + Write` | `FramedStream::new(reader, writer)` | none | Unix sockets, pipes, TLS from another crate, test doubles |
+| TCP | `net::{connect_tcp, TcpListener}` | none | timeouts, `TCP_NODELAY`, multiple resolved addresses |
+| Unix domain socket | `net::{connect_unix, UnixListener}` | none, Unix only | no TCP stack, filesystem permissions |
+| stdin/stdout | `net::stdio()` | none | for tunnel processes that own the socket |
+| Mutual TLS over TCP | `tls::{connect, listen}` | `tls` | pinned Ed25519 certificates, ALPN `replicord/1` |
+| WebSocket | `websocket::{WebSocketStream, WebSocketConfig}` | `websocket` | binary messages; works through browsers, proxies, Workers |
+| WebSocket over TLS (`wss`) | `websocket` over `tls` | `tls`, `websocket` | terminate TLS in the transport, then handshake |
+| WireGuard / Tailscale / SSH | TCP or Unix over the interface | none | no Replicord-specific code |
+| `socat`, `cloudflared`, custom relay | TCP, Unix, or stdio | none | see below |
 
-`replicord_transport::FramedStream` adapts any blocking `Read + Write`, for
-example a Unix socket, a TLS stream from another library, or a test pipe.
-Frames are a 32-bit little-endian length followed by the frame bytes. A length
-above the configured limit is rejected before allocation.
+## TCP
 
-### Mutual TLS over TCP (`tls` feature)
+```rust
+use replicord::net::{self, StreamConfig};
+use replicord::{synchronize, Role, SyncConfig};
 
-`replicord_transport::tls::{connect, listen}` provide an encrypted, mutually
-authenticated transport with pinned self-signed Ed25519 certificates. See
-[security](security.md) for the trust model and caveats.
+let config = StreamConfig {
+    read_timeout: Some(std::time::Duration::from_secs(30)),
+    ..StreamConfig::default()
+};
+let mut stream = net::connect_tcp("10.0.0.7:9000", &config)?;
+let report = synchronize(&mut replica, &mut stream, Role::Initiator, &SyncConfig::default())?;
+```
 
-### In-memory transport
+`TcpListener::bind(("127.0.0.1", 0), config)` chooses an ephemeral port; use
+`local_addr()` to publish it. Accepted connections inherit the timeouts from the
+listener's config. Bind to the WireGuard, Tailscale, or loopback address you
+intend to expose; Replicord adds no access control on a raw TCP socket.
 
-`replicord_testing` provides a lossless channel pair for tests and for embedding
-two replicas in one process.
+## Unix sockets and stdio
 
-## Writing a bridge
+```rust
+let mut stream = replicord::net::connect_unix("/run/replicord.sock", &config)?;
+```
 
-Any process that can carry opaque binary frames can act as a relay. Typical
-shapes:
+```rust
+// A process whose stdin/stdout are wired to a tunnel.
+let mut stream = replicord::net::stdio();
+synchronize(&mut replica, &mut stream, Role::Initiator, &SyncConfig::default())?;
+```
 
-- **Reverse proxy / tunnel.** Keep the peer behind a tunnel that forwards raw
-  TCP; use `FramedStream` over the forwarded socket, or the `tls` transport end
-  to end.
-- **WebSocket or HTTP relay.** Terminate the socket at the edge, read
-  length-prefixed frames, and forward them as binary messages. The receiving
-  side adapts the WebSocket message boundary back to `MessageStream` by
-  buffering the length prefix and payload. Frames are small (bounded by the
-  byte budget), so a Worker or edge function can relay them without parsing the
-  Replicord protocol.
-- **Store-and-forward mailbox.** Persist frames per peer and deliver them
-  later. The protocol tolerates this because the receiver deduplicates by
-  operation identity and acknowledges only after a durable commit; replayed
-  frames are harmless.
-- **Bluetooth / local discovery.** Only establish the byte stream; the engine is
-  unchanged.
+`stdio()` is the simplest integration for an existing tunnel agent:
+`cloudflared access tcp --hostname replicord.example.com --url 127.0.0.1:9000`
+gives a local TCP port, while `socat`, `ssh`, or a supervisor can instead spawn a
+Replicord bridge with its standard streams connected to the tunnel. Never mix
+log output into the same stream: diagnostics belong on stderr.
 
-Rules for a bridge:
+## WebSocket
 
-1. Preserve frame boundaries or make them recoverable with a length prefix.
-2. Do not reorder within a stream. Reordering across streams is safe because
-   the receiver buffers by dependency and deduplicates by identity.
-3. Enforce the frame limit at the edge as well, before buffering.
-4. Authenticate the transport and implement `authenticated_peer`, or terminate
-   TLS in front of the bridge. The protocol's peer id is not a proof by itself.
+The server side accepts an HTTP/1.1 upgrade and then treats each binary message
+as one frame.
+
+```rust
+use replicord::websocket::{WebSocketConfig, WebSocketStream};
+
+let config = WebSocketConfig {
+    path: "/replicord".into(),
+    max_message_bytes: 1024 * 1024,
+    authorization: Some("Bearer shared-secret".into()),
+    ..WebSocketConfig::default()
+};
+
+// Server, after accepting a TCP connection:
+let mut stream = WebSocketStream::server(tcp, &config)?;
+// Client:
+let mut stream = WebSocketStream::client(tcp, "replicord.example.com", &config)?;
+```
+
+Both sides require the `replicord/1` subprotocol when one is configured. The
+server rejects a wrong path (`404`), missing or wrong `Authorization` (`401`),
+and a missing upgrade or subprotocol (`400`). Ping frames are answered
+automatically; close frames end the session with a transport error. Fragmented
+messages and text frames are rejected rather than buffered, which keeps memory
+proportional to one message.
+
+For `wss`, hand the TLS stream to the WebSocket layer and pass the proven
+identity through:
+
+```rust
+let tls = replicord::tls::connect(address, &tls_config)?;
+let peer = tls.peer_id();
+let mut stream =
+    WebSocketStream::client_with_peer(tls, "replicord.example.com", &ws_config, Some(peer))?;
+```
+
+### Cloudflare Workers
+
+A Worker can terminate the client's WebSocket and open a TCP connection to a
+Replicord listener with `cloudflare:sockets`. The repository contains a complete
+example in `examples/cloudflare-worker/` (`worker.js`, `wrangler.toml`). It
+forwards bytes unchanged, checks an optional bearer token, applies backpressure
+with `bufferedAmount`, and closes both sides when either ends.
+
+Client side, set `WebSocketConfig::max_message_bytes` and
+`SyncConfig::max_frame_bytes` to at most **1 MiB** on current Workers plans. A
+single operation larger than that cannot cross the edge, so store large blobs
+outside replicated rows or use a TCP tunnel instead. Also set
+`SyncConfig::max_ops_per_batch` low enough that a batch fits the same limit; the
+sender already trims batches with `fit_frame`.
+
+The Worker's TCP `connect()` must reach a plaintext Replicord listener (or a TLS
+one if you add TLS in the Worker). Keep the origin behind a firewall or
+Cloudflare Tunnel and require the bearer token; the Worker is the only public
+surface.
+
+## Any tunnel
+
+The engine is transport agnostic, so these need no code changes:
+
+- **WireGuard.** Bind the listener to the WireGuard address, or connect to the
+  peer's address. Restrict the listener to the tunnel interface with firewall
+  rules; WireGuard authenticates packets, not Replicord peers.
+- **Tailscale/ZeroTier.** Same as WireGuard: use the overlay address and leave
+  the socket loopback-only otherwise.
+- **SSH.** `ssh -L 9000:127.0.0.1:9000 host` and connect to `127.0.0.1:9000`, or
+  run a bridge command with `stdio()`.
+- **Cloudflare Tunnel.** `cloudflared access tcp` exposes a local TCP port for a
+  public hostname; connect to that port. The tunnel terminates TLS at the edge,
+  so either put Replicord's mutual TLS inside it or accept the tunnel's access
+  policy as the authentication boundary.
+- **`socat`.** `socat TCP-LISTEN:9000,fork UNIX-CONNECT:/run/replicord.sock`
+  bridges a TCP port to a Unix socket. Any byte-preserving pipe works.
+
+## Rules for a bridge
+
+1. Preserve order. Reordering inside one session is not supported.
+2. Preserve bytes. Do not compress, transcode, or scan for newlines; the stream
+   is binary and length-delimited.
+3. Bound buffering. Enforce a maximum frame or message size at the edge, before
+   allocating.
+4. Set timeouts. A stalled relay must surface as `Error::Transport`, not a hung
+   application thread. `StreamConfig` defaults to 60-second read and write
+   timeouts.
+5. Establish identity. Use `tls` (and `_with_peer` for WebSocket) so
+   `authenticated_peer` is populated. Without a proving transport, the peer id
+   in the handshake is self-asserted and only useful for routing.
 
 ## Why not QUIC/Iroh/libp2p yet
 
 They are transports, not replication semantics. The `MessageStream` boundary
-already admits them: an implementation runs the I/O loop on its own runtime and
-exposes the two frame methods plus an authenticated identity. Adding a runtime
-and hole-punching stack to the default build would multiply the dependency
-surface without changing correctness. The feature gate is kept open for a
-future `iroh` module.
+admits them: an adapter runs their I/O loop and exposes two frame methods plus
+an authenticated identity. Adding an async runtime and a hole-punching stack to
+the default build would multiply the dependency and attack surface without
+changing correctness. `replicord-core` remains runtime-free and blocking.

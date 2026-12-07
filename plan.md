@@ -2,11 +2,11 @@
 
 Companion to `research.md` (evidence and build-vs-adopt decision) and `todo.md` (executable checkboxes). Governed by `AGENTS.md`.
 
-## 0. Goal and non-goals
+## 0. Goal and scope
 
 **Goal:** an embeddable, permissively licensed Rust crate that turns independent SQLite databases into offline-first, bidirectionally replicating peers, with deterministic convergence, configurable conflict resolution, and no central service.
 
-**Non-goals for v1:** replacing SQLite, arbitrary CRDT text editing, cloud relay operation, multi-database transactions across attached files, exact BYTE-for-BYTE file replication, schema auto-migration across incompatible versions.
+**Everything that makes the crate better is in scope.** Scope is managed by evidence and priorities, not by a fixed exclusion list. The current focus is reliability, safety, deterministic convergence, broad platform coverage and an extensible policy API. Additional transports, CRDT column types and deeper compatibility work are planned improvements, documented in `todo.md` and `docs/limitations.md`, not permanent prohibitions. Each addition must be opt-in where it changes behavior, versioned where it changes the wire format or stored metadata, and backed by tests and documentation.
 
 **Example integration (one consumer only):** the user's tailoring application currently syncs through a Cloudflare Worker + D1 using a durable outbox and per-branch cursors. Replicord should make it possible to remove D1 from the sync path while keeping that app's conflict rules (see `research.md` §11). No tailoring table, field, or business rule belongs in the core crate; those rules are expressed through generic policies and custom resolvers. Reliability for arbitrary SQLite schemas is the release criterion, not convenience for this one app. Cloud backup/notification services may remain optional and separate.
 
@@ -181,11 +181,13 @@ Every received frame is size-limited and fully validated before any transaction 
 
 No placeholders (`todo!`, `unimplemented!`, stubs) in claimed-complete code. No unnecessary comments; comment only non-obvious *why*. Never put todo numbers, checklist references, issue IDs, or completion notes in source code — progress is tracked only in `todo.md`. Typed errors, no `unwrap`/`expect` on peer-controlled input, no `panic` from library code. Explicit edge-case handling and tests for empty/oversized frames, duplicates, holes, replay, interrupted transactions, restore-from-backup, and version mismatch. `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings` must pass.
 
-## 10. Open questions before Phase 2 design freeze
+## 10. Design decisions
 
-Resolved: MSRV 1.89 core/sqlite with iroh 1.91-gated; license MIT-only. Still open in `research.md` §8: target platforms, required CRDT types, at-rest encryption, and whether the tailoring schema drives v1.
+Resolved 2026-12-07 (`research.md` §8): MIT-only license; MSRV 1.89 for core/sqlite, 1.91 only with iroh; desktop, server and mobile targets with no platform-specific core code (WASM unverified); the tailoring application is one example consumer and not a design input; TLS in transit with no at-rest encryption in v1.
 
-## 11. Implementation status (2026-12-07)
+CRDT scope follows the library survey in `research.md` §12: keep the SQL row model with report-only conflicts by default, opt-in scalar LWW, custom resolvers, append-only and tombstone policies. Do not add first-class counter, set, text, list or fractional-index column types to v1. Robustness and flexibility are both release criteria: every policy must converge deterministically, surface typed conflicts, bound memory and remain crash-safe, while the versioned policy registry and protocol allow new merge behavior to be added later as opt-in, versioned extensions.
+
+## 11. Implementation status (2026-12-08)
 
 Implemented and covered by tests:
 
@@ -197,14 +199,23 @@ Implemented and covered by tests:
   detection, session bounds, and typed aborts.
 - Report-only, per-column LWW, and named custom resolvers; policy is part of
   the replicated-schema fingerprint. Metadata v1 -> v2 migration.
-- Optional TCP + mutual TLS with pinned self-signed Ed25519 certificates and
-  transport identity bound to the protocol handshake.
+- TCP, Unix-socket, stdio, and generic `Read + Write` carriers with timeouts
+  and frame limits; optional TCP + mutual TLS with pinned self-signed Ed25519
+  certificates; optional WebSocket client/server (including `wss`) with
+  subprotocol negotiation and bearer authorization.
+- Cloudflare Worker relay example, and end-to-end synchronization over loopback
+  TCP, Unix sockets, WebSocket, mutual TLS, and WebSocket inside mutual TLS.
+- Export and pending buffers bounded by bytes as well as counts; per-table SQL
+  built once and borrowed query parameters.
 - Open-time clock/log consistency check, peer-aware pruning with winner
   retention, metadata reset for backup recovery, and explicit schema
   migrations.
 - Fuzzed frame decoding, property tests for shuffled delivery, three-peer
-  file-backed end-to-end convergence, crash-after-commit-before-ack recovery.
-- Measured performance with method and hardware in `docs/performance.md`.
+  file-backed end-to-end convergence, a two-person offline/restart scenario, a
+  randomized four-peer mesh, and crash-after-commit-before-ack recovery.
+- Measured performance with method, hardware, query plans, and scaling
+  observations in `docs/performance.md`.
+- Rust 1.89.0, the declared MSRV, passes the full all-features test suite.
 
 Not implemented or not verified: QUIC/Iroh transports, old-peer/new-peer wire
 fixtures, true power-loss testing, the full Rust/SQLite version matrix, and

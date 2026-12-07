@@ -28,11 +28,17 @@ pub use replicord_core::{
     MessageStream, Op, OpId, PeerId, Result, Role, SqlValue, SyncConfig, SyncReport, VersionVector,
 };
 pub use replicord_sqlite::{
-    reset_replication_metadata, ConflictPolicy, ConflictRecord, PrunePolicy, PruneReport, Replica,
-    ReplicaConfig, Resolution, ResolveContext, Resolver, Result as SqliteResult, Synchronous,
-    TableMeta, TablePolicy,
+    reset_replication_metadata, ConflictPolicy, ConflictRecord, Error as SqliteError, PrunePolicy,
+    PruneReport, Replica, ReplicaConfig, Resolution, ResolveContext, Resolver,
+    Result as SqliteResult, Synchronous, TableMeta, TablePolicy,
 };
-pub use replicord_transport::{FramedStream, MAX_FRAME_BYTES};
+pub use replicord_transport::{net, FramedStream, MAX_FRAME_BYTES};
+
+#[cfg(feature = "websocket")]
+pub mod websocket {
+    //! WebSocket transport for browser-facing and tunneled peers.
+    pub use replicord_transport::websocket::*;
+}
 
 #[cfg(feature = "tls")]
 pub mod tls {

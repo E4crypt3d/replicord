@@ -243,6 +243,22 @@ impl TlsStream {
     }
 }
 
+impl std::io::Read for TlsStream {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.connection.read(buffer)
+    }
+}
+
+impl std::io::Write for TlsStream {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        self.connection.write(buffer)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.connection.flush()
+    }
+}
+
 impl MessageStream for TlsStream {
     fn send_frame(&mut self, frame: &[u8]) -> Result<()> {
         write_frame(&mut self.connection, frame, self.max_frame_bytes)

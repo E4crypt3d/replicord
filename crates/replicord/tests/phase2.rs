@@ -116,7 +116,9 @@ fn a_primary_key_change_is_a_delete_plus_insert() {
         .expect("pk update");
 
     assert_eq!(replica.local_counter().expect("counter"), 3);
-    let ops = replica.ops_after(&VersionVector::new(), 10).expect("ops");
+    let ops = replica
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
     let kinds: Vec<_> = ops.iter().map(|op| op.change.kind()).collect();
     assert_eq!(
         kinds,
@@ -145,7 +147,9 @@ fn multi_column_update_creates_one_operation_per_changed_column() {
         .expect("update");
     assert_eq!(replica.local_counter().expect("counter"), 3);
 
-    let ops = replica.ops_after(&VersionVector::new(), 10).expect("ops");
+    let ops = replica
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
     let mut columns: Vec<_> = ops
         .iter()
         .filter_map(|op| match &op.change {
@@ -171,7 +175,9 @@ fn remote_apply_does_not_generate_local_operations() {
     let a = new_replica(peer(1));
     let b = new_replica(peer(2));
     insert_note(&a, "from a");
-    let ops = a.ops_after(&VersionVector::new(), 10).expect("ops");
+    let ops = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
     let report = b.apply_ops(&ops).expect("apply");
     assert_eq!(report.applied, 1);
     assert_eq!(b.local_counter().expect("b counter"), 0);
@@ -204,7 +210,9 @@ fn out_of_order_operations_are_buffered_until_their_dependency_arrives() {
     let b = new_replica(peer(2));
     insert_note(&a, "one");
     insert_note(&a, "two");
-    let ops = a.ops_after(&VersionVector::new(), 10).expect("ops");
+    let ops = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
     assert_eq!(ops.len(), 2);
 
     let first = b.apply_ops(&[ops[1].clone()]).expect("second first");
@@ -267,7 +275,9 @@ fn duplicate_delivery_is_idempotent() {
     let a = new_replica(peer(1));
     let b = new_replica(peer(2));
     insert_note(&a, "once");
-    let ops = a.ops_after(&VersionVector::new(), 10).expect("ops");
+    let ops = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
 
     assert_eq!(b.apply_ops(&ops).expect("first").applied, 1);
     let second = b.apply_ops(&ops).expect("second");
@@ -297,7 +307,7 @@ fn stale_update_is_reported_not_silently_applied() {
         .execute("UPDATE notes SET body = 'a edit' WHERE id = 1", [])
         .expect("a second update");
     let conflicting = a
-        .ops_after(&VersionVector::new(), 100)
+        .ops_after(&VersionVector::new(), 100, usize::MAX)
         .expect("ops")
         .into_iter()
         .rev()

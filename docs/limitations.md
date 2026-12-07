@@ -3,6 +3,14 @@
 These are deliberate boundaries of the current implementation, not to-do notes.
 Each one names what happens and what the application must do instead.
 
+## Platform support
+
+The core and SQLite crates target desktop, server and mobile platforms wherever
+a supported Rust toolchain and SQLite build run; use one connection per thread
+or guard a shared connection with a mutex. WASM is not verified and is not
+claimed as supported. Optional transports may have narrower runtime
+requirements, which are stated in `docs/transports.md`.
+
 ## Capture
 
 1. **Writes must use a Replicord-managed connection.** Capture triggers call
@@ -57,32 +65,59 @@ Each one names what happens and what the application must do instead.
   differ refuse to synchronize.
 - Nothing is silently discarded: every rejected or superseded operation stays in
   the log and, when rejected, in `_replicord_conflicts`.
+- There are no first-class counter, set, text, list or fractional-index CRDT
+  column types. An LWW scalar cannot merge concurrent increments; store an
+  append-only log and aggregate it, or supply a deterministic custom resolver.
+  An ordered list can use an ordinary order column under LWW. New merge
+  behavior can be added later as an opt-in, versioned policy through the
+  registry; doing so does not change the SQL row model or the base protocol.
 
 ## Operations
 
 - **One replica connection, one sync session at a time.** `Replica` is `Send`
   but not a thread-safe shared handle; use one connection per thread or guard it
   with a mutex. Apply refuses to start inside an application transaction.
-- **Pending is bounded** (`max_pending_ops`, 100,000 by default). Reaching the
-  bound aborts the apply transaction with a typed resource-limit error instead
-  of growing without limit.
+- **Pending is bounded by count and bytes** (`max_pending_ops`, 100,000, and
+  `max_pending_bytes`, 64 MiB, by default). Reaching either bound aborts the
+  apply transaction with a typed resource-limit error instead of growing
+  without limit; an operation that cannot fit the byte budget is refused
+  rather than parked.
 - **A peer missing a third-party dependency stalls the phase.** The operations
   stay pending and are applied after a session with a replica that holds the
   missing dependency. This is reported as `SyncReport::stalled`; no progress is
   claimed and nothing is dropped.
-- **History is not garbage-collected yet.** The operation log grows with every
-  change. A retention/GC policy is required before long-lived deployments.
-- **The default build has no transport.** Enable the optional `tls` feature for
-  TCP with mutual TLS and pinned certificates, or supply your own
-  `MessageStream`. If you supply one, `MessageStream` is the trust boundary:
-  either authenticate it and implement `authenticated_peer`, or terminate TLS
-  in front of it. The protocol's peer id alone is an assertion, not a proof.
+- **History pruning is explicit and peer-aware.** `prune_history` deletes only
+  operations already applied by every known peer, retains a window per origin,
+  and keeps the winning operation of rows under resolved policies. Call it with
+  a deliberate `PrunePolicy`; a peer that has not reported progress blocks
+  pruning.
+- **Transport security is the application's choice.** Plain TCP, Unix-socket,
+  stdio, and any `Read + Write` carrier are built in and unauthenticated.
+  Enable `tls` for mutual TLS with pinned certificates, or `websocket` for
+  browser-facing relays. A custom `MessageStream` is the trust boundary: either
+  authenticate it and implement `authenticated_peer`, or terminate TLS in front
+  of it. The protocol's peer id alone is an assertion, not a proof.
+- **WebSocket relays have message limits.** Current Cloudflare Workers limit a
+  WebSocket message to 1 MiB, so set `max_frame_bytes` and
+  `WebSocketConfig::max_message_bytes` to at most that value, or a large
+  operation will fail with a typed frame-too-large error. The WebSocket layer
+  rejects fragmented messages and text frames instead of reassembling them.
+  Compression (permessage-deflate) is not implemented.
+- **No QUIC, Iroh, or libp2p transport.** The `MessageStream` boundary admits
+  them, but adding an async runtime and hole punching is not part of this
+  build.
 - **No certificate rotation or revocation list.** A peer is revoked by removing
   its certificate from the pinned set; established sessions continue until
   closed.
-- **No at-rest encryption.**
-- **Restoring a database from backup can reuse counters.** Counter regression
-  detection and controlled resynchronization are not implemented yet; restore
-  all replicas from the same point or start a new peer identity.
+- **At-rest encryption is planned but not yet implemented.** TLS 1.3 with
+  pinned identities protects data in transit; the SQLite file itself is plain.
+  Place the database on an encrypted filesystem or volume if that is required.
+  Encryption of the operation log remains on the roadmap and must use an
+  established crate, not a hand-written crypto layer.
+- **Restoring a database from backup can reuse counters.** Opening a restored
+  database detects a clock/log regression and fails with a typed
+  `CounterRegression` error rather than silently reusing counters. Recovery is
+  explicit: restore all replicas to the same point, or call
+  `reset_replication_metadata` and resynchronize. See `docs/recovery.md`.
 - **Wall-clock time is never used for ordering.** Lamport values are derived from
   the applied-operation count and are only a deterministic tie-breaker.

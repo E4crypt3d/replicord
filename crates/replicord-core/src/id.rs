@@ -48,10 +48,13 @@ impl PeerId {
             return None;
         }
         let mut bytes = [0u8; 32];
-        for (index, chunk) in text.as_bytes().as_chunks::<2>().0.iter().enumerate() {
+        for (slot, chunk) in bytes
+            .iter_mut()
+            .zip(text.as_bytes().as_chunks::<2>().0.iter())
+        {
             let high = (chunk[0] as char).to_digit(16)?;
             let low = (chunk[1] as char).to_digit(16)?;
-            bytes[index] = (high * 16 + low) as u8;
+            *slot = (high * 16 + low) as u8;
         }
         Some(Self(bytes))
     }

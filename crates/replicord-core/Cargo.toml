@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+readme = "../../README.md"
+keywords = ["sqlite", "replication", "offline-first", "p2p", "sync"]
+categories = ["database"]
 description = "Replicord core: operation model, causal metadata, protocol, sync state machine"
 
 [dependencies]
@@ -14,3 +17,6 @@ getrandom.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true

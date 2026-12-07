@@ -3,11 +3,11 @@
 Executable checklist. Governed by `AGENTS.md`; rationale in `research.md`; phase gates in `plan.md`.
 Mark an item `[x]` only with evidence (test output, command, or file present). Never mark a stub complete.
 
-**Status 2026-12-07:** Phases 1–5 are implemented; Phase 6 is largely complete.
-`cargo test --workspace --all-features` runs 102 integration/unit tests plus
-doctests, `cargo clippy --workspace --all-targets --all-features -- -D
-warnings` and `cargo doc --no-deps` are clean. Not released; the remaining
-items below are honest gaps, not stubs.
+**Status 2026-12-08:** Phases 1–6 are implemented except release. The remaining
+items below are planned improvements, external blockers and process checks, not
+stubs. `cargo test --workspace --all-features` runs 128 integration/unit tests
+plus doctests; `cargo clippy --workspace --all-targets --all-features -- -D
+warnings` and `cargo doc --no-deps` are clean. Not released.
 
 ## Phase 1 — Research and architecture
 
@@ -25,13 +25,16 @@ items below are honest gaps, not stubs.
 - [x] Produce `todo.md` with checkboxes.
 - [x] Revision pass: deep source study of CR-SQLite table/column CRDTs and networking caveats, Loro VV/frontiers/pending ops and "when not to rely on CRDTs", Automerge sync protocol, Iroh/libp2p transport boundaries.
 - [x] Verify rustls 0.23.48 source maps `SignatureScheme::ED25519` to webpki and supports mandatory pinned client certificates; verify `rcgen 0.14.12` availability and license.
-- [x] Confirm decisions: MSRV 1.89 core/sqlite with iroh 1.91-gated; MIT-only license; desktop/server platforms only for first release.
+- [x] Confirm decisions: MSRV 1.89 core/sqlite with iroh 1.91-gated; MIT-only license; desktop, server and mobile targets anywhere Rust and SQLite run.
 - [x] Resolve echo amplification gap: SQLite trigger schema rules rule out TEMP guard tables; use connection-scoped UDF guard; document connection requirement.
 - [x] Source-level study: CR-SQLite triggers/merge/causal length, Loro pending-change queue, Automerge sync deadlock/reset logic, rusqlite session scoping, Iroh ALPN compatibility; record file:line evidence in `research.md` §10.
 - [x] Map the user's tailoring app as one example consumer only; core crate stays schema-agnostic and central-service-free (`research.md` §11).
-- [ ] Final review: confirm no app-specific tables, fields, or business rules leaked into the core design; reliability for arbitrary schemas is the release bar.
-- [ ] Get user answers on remaining open questions in `research.md` §8 (platforms, CRDT types, at-rest encryption, schema input).
-- [ ] Review and approve revised architecture in `plan.md` before writing Phase 2 code.
+- [x] Final review: no app-specific tables, fields or business rules in crate sources; search on 2026-12-07 found none. Reliability for arbitrary schemas remains the release bar.
+- [x] User decisions recorded in `research.md` §8: platforms, MIT license, schema-agnostic core; CRDT scope and at-rest encryption decided from mature-library evidence (`research.md` §12).
+- [x] Survey mature CRDT libraries from primary docs and source: CR-SQLite, Loro, Automerge, Yjs; record types and boundaries in `research.md` §12 with URLs and observation date.
+- [x] Robustness and flexibility criteria: deterministic convergence, typed conflicts, bounded memory, crash-safe apply, versioned opt-in extension through the policy registry (`plan.md` §10).
+- [x] Documentation standard added to `AGENTS.md`; public rustdoc, guides, evidence, migration notes, changelog and synchronous doc updates are required for every change.
+- [ ] Review and approve the as-built architecture in `plan.md` (phase gates are already implemented).
 
 ## Phase 2 — Minimal working replication
 
@@ -94,7 +97,13 @@ items below are honest gaps, not stubs.
 - [x] Schema fingerprint and protocol negotiation with typed incompatibility errors.
 - [x] Tests: unauthorized client, untrusted server, identity mismatch, malformed/oversized/truncated frames, future protocol/envelope versions, self-connection.
 - [x] Hostile-frame proptest fuzzing.
-- [ ] Optional QUIC (`quinn`) / Iroh / libp2p transports. Deferred: `docs/transports.md` explains the boundary; no runtime is added to the default build.
+- [x] Generic `FramedStream` over any blocking `Read + Write`, with a bounded length prefix and flush on write.
+- [x] TCP, Unix-domain socket, and stdio carriers with connect/read/write timeouts and explicit frame limits.
+- [x] WebSocket client and server (RFC 6455 handshake vector tested), subprotocol `replicord/1`, optional bearer authorization, ping/pong, close, masking, and message-size bounds.
+- [x] WebSocket over mutual TLS (`wss`) with transport identity forwarded to the protocol handshake.
+- [x] Cloudflare Worker relay example (`examples/cloudflare-worker/`) and transport guide covering WireGuard, SSH, `cloudflared`, and `socat`.
+- [x] End-to-end tests: two file databases over loopback TCP, Unix sockets, WebSocket, mutual TLS, and WebSocket inside mutual TLS.
+- [ ] Optional QUIC (`quinn`) / Iroh / libp2p transports. Planned, not yet implemented; `docs/transports.md` records the current boundary and the feature-gated runtime requirements.
 
 ## Phase 5 — Production hardening
 
@@ -107,7 +116,10 @@ items below are honest gaps, not stubs.
 - [x] Peer progress recorded from acknowledgements only (regression fixed and tested).
 - [x] Corrupted metadata (truncated log, clock ahead) yields typed errors, never silent repair.
 - [x] Metadata v1 -> v2 migration from a real old-schema fixture.
-- [x] Bounded pending, origins, dependencies, values, rows, frames, and batches.
+- [x] Bounded pending (count and bytes), origins, dependencies, values, rows, frames, and batches.
+- [x] Export stops at the frame byte budget, so large values cross in several batches instead of materializing one oversized in-memory batch.
+- [x] Per-table SQL built once, prepared-statement reuse, and borrowed query parameters on the write and apply paths.
+- [x] Two-people offline-edit/restart e2e and randomized four-peer mesh stress test with restarts.
 - [x] System SQLite build (`--no-default-features`) compiles; runtime guard requires SQLite >= 3.45.0.
 - [x] Criterion-style measurement with hardware, command, and medians in `docs/performance.md`.
 - [x] `cargo deny` configuration and license CI job.

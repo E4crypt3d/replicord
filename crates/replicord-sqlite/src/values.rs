@@ -30,16 +30,6 @@ pub fn from_value(value: Value) -> SqlValue {
     }
 }
 
-pub fn to_value(value: &SqlValue) -> Value {
-    match value {
-        SqlValue::Null => Value::Null,
-        SqlValue::Integer(value) => Value::Integer(*value),
-        SqlValue::Real(value) => Value::Real(*value),
-        SqlValue::Text(value) => Value::Text(value.clone()),
-        SqlValue::Blob(value) => Value::Blob(value.clone()),
-    }
-}
-
 pub fn encode_value(value: &SqlValue) -> Result<EncodedValue> {
     Ok(postcard::to_allocvec(value)?)
 }
@@ -54,4 +44,25 @@ pub fn encode_row(row: &[SqlValue]) -> Result<EncodedValue> {
 
 pub fn decode_row(bytes: &[u8]) -> Result<Vec<SqlValue>> {
     Ok(postcard::from_bytes(bytes)?)
+}
+
+/// Borrowing adapter for query parameters.
+///
+/// `ToSql` cannot be implemented for `&SqlValue` outside `replicord-core`
+/// because of the orphan rule; this wrapper borrows instead of cloning text
+/// and blobs for every statement.
+#[derive(Clone, Copy)]
+pub(crate) struct Param<'a>(pub &'a SqlValue);
+
+impl rusqlite::ToSql for Param<'_> {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        use rusqlite::types::{ToSqlOutput, ValueRef};
+        Ok(match self.0 {
+            SqlValue::Null => ToSqlOutput::Borrowed(ValueRef::Null),
+            SqlValue::Integer(value) => ToSqlOutput::Borrowed(ValueRef::Integer(*value)),
+            SqlValue::Real(value) => ToSqlOutput::Borrowed(ValueRef::Real(*value)),
+            SqlValue::Text(value) => ToSqlOutput::Borrowed(ValueRef::Text(value.as_bytes())),
+            SqlValue::Blob(value) => ToSqlOutput::Borrowed(ValueRef::Blob(value)),
+        })
+    }
 }

@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use replicord::{PeerId, Replica, ReplicaConfig, VersionVector};
+use replicord::{Change, Op, OpId, PeerId, Replica, ReplicaConfig, SqlValue, VersionVector};
 use rusqlite::Connection;
 
 const ROWS: usize = 20_000;
@@ -63,6 +63,49 @@ fn captured_inserts() -> f64 {
     started.elapsed().as_secs_f64()
 }
 
+/// Capture cost as the number of known origins grows. Every captured
+/// operation stores one dependency row per origin with applied work, so this
+/// measures the design's per-write dependency footprint.
+fn captured_with_origins(origins: usize) -> f64 {
+    let replica = open(1);
+    for index in 0..origins {
+        let origin = peer((index + 2) as u8);
+        let id = -(index as i64) - 1;
+        let op = Op {
+            id: OpId::new(origin, 1),
+            deps: VersionVector::new(),
+            lamport: 1,
+            table: "notes".into(),
+            pk: vec![SqlValue::Integer(id)],
+            change: Change::Insert {
+                row: vec![
+                    SqlValue::Integer(id),
+                    SqlValue::Text("remote".into()),
+                    SqlValue::Integer(0),
+                ],
+            },
+        };
+        replica.apply_ops(&[op]).expect("seed origin");
+    }
+    let rows = 2_000;
+    let started = Instant::now();
+    replica.connection().execute_batch("BEGIN").expect("begin");
+    for id in 0..rows {
+        replica
+            .connection()
+            .execute(
+                "INSERT INTO notes(id, body) VALUES (?1, ?2)",
+                rusqlite::params![id as i64, "body"],
+            )
+            .expect("insert");
+    }
+    replica
+        .connection()
+        .execute_batch("COMMIT")
+        .expect("commit");
+    rows as f64 / started.elapsed().as_secs_f64()
+}
+
 fn main() {
     let baseline = baseline_inserts();
     let captured = captured_inserts();
@@ -92,7 +135,7 @@ fn main() {
 
     let export_started = Instant::now();
     let exported = source
-        .ops_after(&VersionVector::new(), ROWS)
+        .ops_after(&VersionVector::new(), ROWS, usize::MAX)
         .expect("export");
     let export_time = export_started.elapsed().as_secs_f64();
     println!(
@@ -111,6 +154,11 @@ fn main() {
         exported.len(),
         exported.len() as f64 / apply_time
     );
+
+    for origins in [1usize, 5, 20] {
+        let rate = captured_with_origins(origins);
+        println!("captured insert with {origins} known origins: {rate:.0} rows/s");
+    }
 
     let synced: i64 = target
         .connection()

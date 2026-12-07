@@ -203,7 +203,11 @@ fn push(
                 config.max_batches_per_phase
             )));
         }
-        let ops = store.ops_after(&peer, config.max_ops_per_batch.max(1))?;
+        let ops = store.ops_after(
+            &peer,
+            config.max_ops_per_batch.max(1),
+            config.max_frame_bytes,
+        )?;
         if ops.is_empty() {
             send(stream, &Message::Done, config)?;
             return Ok(sent_total);

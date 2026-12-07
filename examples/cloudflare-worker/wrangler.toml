@@ -1,0 +1,8 @@
+name = "replicord-relay"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+ORIGIN_HOST = "replicord.example.com"
+ORIGIN_PORT = "443"
+ORIGIN_TLS = "true"

@@ -10,8 +10,13 @@ use std::io::{Read, Write};
 
 use replicord_core::{Error, MessageStream, Result};
 
+pub mod net;
+
 #[cfg(feature = "tls")]
 pub mod tls;
+
+#[cfg(feature = "websocket")]
+pub mod websocket;
 
 /// Frames larger than this are rejected before allocation.
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;

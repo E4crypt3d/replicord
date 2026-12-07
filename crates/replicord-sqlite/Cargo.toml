@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+readme = "../../README.md"
+keywords = ["sqlite", "replication", "offline-first", "p2p", "sync"]
+categories = ["database"]
 description = "SQLite change capture and apply engine for Replicord"
 
 [features]
@@ -22,3 +25,6 @@ sha2.workspace = true
 [dev-dependencies]
 replicord-testing.workspace = true
 tempfile.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true

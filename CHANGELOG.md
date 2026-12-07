@@ -7,6 +7,14 @@ the crate follows semantic versioning once 1.0 is reached.
 
 First implementation of the replication engine.
 
+### Changed
+
+- `MessageStream`/`ReplicaStore::ops_after` gained a byte budget so a single
+  batch cannot exceed the frame budget in memory. Custom store implementations
+  must accept the new parameter. The crate is pre-1.0, so this is not a semver
+  guarantee yet.
+- The facade now re-exports the SQLite error type as `SqliteError`.
+
 ### Added
 
 - Transactional capture: per-table triggers write operation rows in the same
@@ -24,9 +32,25 @@ First implementation of the replication engine.
 - Optional TCP + mutual TLS transport with pinned self-signed Ed25519
   certificates, ALPN `replicord/1`, and transport identity bound to the
   protocol handshake.
+- Plain TCP, Unix-domain socket, and stdio carriers with connect/read/write
+  timeouts, TCP_NODELAY, and explicit frame limits, so WireGuard, SSH,
+  `cloudflared`, `socat`, and process-pipe tunnels need no adapter code.
+- WebSocket transport (RFC 6455) with client and server handshakes,
+  `replicord/1` subprotocol negotiation, optional bearer authorization,
+  ping/pong, close handling, and masking; usable over TLS for `wss`.
+- Cloudflare Worker relay example that forwards WebSocket messages to a TCP
+  listener with backpressure and an optional shared token.
 - Metadata versioning with a v1 -> v2 migration; open-time clock/log
   consistency check; peer-aware history pruning; metadata reset for recovery.
 - In-memory transport, fault injection, property tests for shuffled delivery
   and LWW order independence, and hostile-frame fuzzing.
+- End-to-end tests with independent file databases over loopback TCP, Unix
+  sockets, WebSocket, mutual TLS, and WebSocket inside mutual TLS, plus a
+  randomized four-peer mesh with restarts.
+- Export and pending buffers are bounded in bytes as well as operation count;
+  a parked operation that cannot fit the byte budget is refused with a typed
+  resource-limit error.
+- Per-table SQL is built once, prepared statements are reused, and query
+  parameters borrow text and blob values instead of copying them.
 - Documentation: architecture, protocol, conflicts, security, transports,
   recovery, limitations, measured performance.

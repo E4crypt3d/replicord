@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+readme = "../../README.md"
+keywords = ["sqlite", "replication", "offline-first", "p2p", "sync"]
+categories = ["database"]
 description = "Peer-to-peer replication for SQLite databases"
 
 [features]
@@ -11,6 +14,7 @@ default = ["bundled"]
 # Compile the SQLite engine from source instead of linking a system library.
 bundled = ["replicord-sqlite/bundled"]
 tls = ["replicord-transport/tls"]
+websocket = ["replicord-transport/websocket"]
 
 [dependencies]
 replicord-core.workspace = true
@@ -22,3 +26,6 @@ replicord-testing.workspace = true
 tempfile.workspace = true
 rusqlite.workspace = true
 proptest.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true

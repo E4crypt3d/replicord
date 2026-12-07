@@ -307,7 +307,9 @@ fn pending_operations_survive_a_restart() {
     let a = new_replica(peer(1));
     insert_note(&a, 1, "one");
     insert_note(&a, 2, "two");
-    let ops = a.ops_after(&VersionVector::new(), 10).expect("ops");
+    let ops = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
 
     {
         let b = Replica::open(&path, ReplicaConfig::new(id)).expect("reopen");
@@ -329,7 +331,9 @@ fn applying_inside_an_application_transaction_is_rejected() {
     let a = new_replica(peer(1));
     let b = new_replica(peer(2));
     insert_note(&a, 1, "x");
-    let ops = a.ops_after(&VersionVector::new(), 1).expect("ops");
+    let ops = a
+        .ops_after(&VersionVector::new(), 1, usize::MAX)
+        .expect("ops");
 
     b.connection().execute_batch("BEGIN").expect("begin");
     let error = b.apply_ops(&ops).expect_err("nested");
@@ -343,7 +347,7 @@ fn an_operation_claiming_our_identity_is_rejected() {
     let b = new_replica(peer(2));
     insert_note(&a, 1, "x");
     let mut forged = a
-        .ops_after(&VersionVector::new(), 1)
+        .ops_after(&VersionVector::new(), 1, usize::MAX)
         .expect("ops")
         .remove(0);
     forged.id = OpId::new(b.peer_id(), 1);
@@ -358,7 +362,7 @@ fn an_operation_for_an_unregistered_table_is_rejected() {
     let b = new_replica(peer(2));
     insert_note(&a, 1, "x");
     let mut op = a
-        .ops_after(&VersionVector::new(), 1)
+        .ops_after(&VersionVector::new(), 1, usize::MAX)
         .expect("ops")
         .remove(0);
     op.table = "ghost".into();
@@ -374,7 +378,7 @@ fn a_primary_key_change_sent_as_an_update_is_rejected() {
     let b = new_replica(peer(2));
     insert_note(&a, 1, "x");
     let mut op = a
-        .ops_after(&VersionVector::new(), 1)
+        .ops_after(&VersionVector::new(), 1, usize::MAX)
         .expect("ops")
         .remove(0);
     op.change = Change::Update {
@@ -465,7 +469,9 @@ fn a_duplicate_insert_is_idempotent_even_when_the_row_matches() {
     let a = new_replica(peer(1));
     let b = new_replica(peer(2));
     insert_note(&a, 1, "same");
-    let ops = a.ops_after(&VersionVector::new(), 1).expect("ops");
+    let ops = a
+        .ops_after(&VersionVector::new(), 1, usize::MAX)
+        .expect("ops");
     assert_eq!(b.apply_ops(&ops).expect("first").applied, 1);
     assert_eq!(b.apply_ops(&ops).expect("duplicate").duplicates, 1);
     assert!(b.conflicts().expect("conflicts").is_empty());
@@ -480,8 +486,12 @@ fn conflicting_concurrent_inserts_are_reported_and_never_overwrite() {
     insert_note(&a, 1, "from a");
     insert_note(&b, 1, "from b");
 
-    let ops_a = a.ops_after(&VersionVector::new(), 10).expect("ops");
-    let ops_b = b.ops_after(&VersionVector::new(), 10).expect("ops");
+    let ops_a = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
+    let ops_b = b
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
     let report_a = a.apply_ops(&ops_b).expect("apply b");
     let report_b = b.apply_ops(&ops_a).expect("apply a");
     assert_eq!(report_a.conflicts, 1);
@@ -500,7 +510,9 @@ fn update_of_a_missing_row_is_reported_not_created() {
     a.connection()
         .execute("UPDATE notes SET body = 'y' WHERE id = 1", [])
         .expect("update");
-    let ops = a.ops_after(&VersionVector::new(), 10).expect("ops");
+    let ops = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
     let update = ops
         .into_iter()
         .find(|op| op.change.kind() == ChangeKind::Update)
@@ -508,7 +520,9 @@ fn update_of_a_missing_row_is_reported_not_created() {
 
     // Apply the insert so the update's dependency is satisfied, then remove
     // the row locally and deliver the update.
-    let all = a.ops_after(&VersionVector::new(), 10).expect("ops");
+    let all = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
     b.apply_ops(&all[..1]).expect("insert");
     b.connection()
         .execute("DELETE FROM notes WHERE id = 1", [])
@@ -564,7 +578,7 @@ fn replace_capture_requires_the_recursive_triggers_option() {
         .expect("replace");
 
     let kinds: Vec<_> = replica
-        .ops_after(&VersionVector::new(), 10)
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
         .expect("ops")
         .into_iter()
         .map(|op| op.change.kind())
@@ -581,7 +595,9 @@ fn the_pending_buffer_is_bounded() {
     insert_note(&a, 1, "one");
     insert_note(&a, 2, "two");
     insert_note(&a, 3, "three");
-    let ops = a.ops_after(&VersionVector::new(), 10).expect("ops");
+    let ops = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
 
     let mut b = Replica::open_in_memory(ReplicaConfig {
         max_pending_ops: 1,
@@ -605,7 +621,7 @@ fn an_operation_beyond_the_sqlite_integer_range_is_rejected() {
     let a = new_replica(peer(1));
     insert_note(&a, 1, "x");
     let mut op = a
-        .ops_after(&VersionVector::new(), 1)
+        .ops_after(&VersionVector::new(), 1, usize::MAX)
         .expect("ops")
         .remove(0);
     op.id.counter = u64::MAX;
@@ -739,7 +755,9 @@ fn quoted_and_unicoded_identifiers_replicate() {
 fn an_invalid_operation_rolls_back_the_whole_batch() {
     let a = new_replica(peer(1));
     insert_note(&a, 1, "valid");
-    let mut ops = a.ops_after(&VersionVector::new(), 10).expect("ops");
+    let mut ops = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
     let mut invalid = ops[0].clone();
     invalid.id.counter = 0;
     invalid.deps = VersionVector::new();
@@ -764,7 +782,9 @@ fn a_conflict_does_not_abort_the_rest_of_the_batch() {
     a.connection()
         .execute("INSERT INTO notes(id, body) VALUES (2, 'second')", [])
         .expect("second insert");
-    let ops = a.ops_after(&VersionVector::new(), 10).expect("ops");
+    let ops = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
 
     let report = b.apply_ops(&ops).expect("apply");
     assert_eq!(report.conflicts, 1);

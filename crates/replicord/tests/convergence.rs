@@ -45,7 +45,7 @@ use rusqlite::OptionalExtension;
 
 fn ops(replica: &Replica) -> Vec<replicord::Op> {
     replica
-        .ops_after(&VersionVector::new(), 10_000)
+        .ops_after(&VersionVector::new(), 10_000, usize::MAX)
         .expect("ops")
 }
 

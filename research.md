@@ -215,7 +215,7 @@ Crates avoided as separate units: `replicord-crypto` and `replicord-protocol` (t
 
 ---
 
-## 8. Identified risks and unresolved questions
+## 8. Risks and design decisions
 
 **Risks**
 - Trigger-based capture can add meaningful write overhead; must be measured, not assumed.
@@ -226,13 +226,14 @@ Crates avoided as separate units: `replicord-crypto` and `replicord-protocol` (t
 - Protocol/serialization compatibility is easy to break accidentally; needs CI guardrails (`cargo semver-checks`, versioned fixtures).
 - Session extension advisory and SQLite bundled-version lag need tracking.
 
-**Unresolved questions for the user (answer before Phase 2 design freeze)**
-1. Target platforms (Linux/macOS/Windows/mobile/WASM) and whether WASM is in scope.
-2. MSRV policy: 1.89 (core only) vs 1.91 (iroh-compatible) vs latest stable.
-3. ~~Crate license~~ — resolved 2026-12-07: **MIT-only** (user decision).
-4. Which CRDT column types are actually needed (counter, set, text, fractional index) vs LWW/report-only for v1.
-5. Is at-rest encryption of the operation log required, or is TLS-in-transit sufficient?
-6. Should the tailoring application's schema be a design input, or must v1 stay schema-agnostic?
+**Design decisions (resolved 2026-12-07)**
+
+1. **Platforms — user decision.** Desktop, server and mobile. The crate must work anywhere a supported Rust toolchain and SQLite build run; no platform-specific assumptions belong in the core. WASM is a planned target: it is not claimed as supported until a browser SQLite build and its tests are verified.
+2. **MSRV — settled earlier.** 1.89 for the core and SQLite crates; 1.91 only when the optional iroh transport is enabled.
+3. **License — user decision.** MIT-only.
+4. **CRDT scope — decision from the library survey in §12.** v1 keeps report-only conflicts as the default, with opt-in scalar LWW, named custom resolvers, append-only and tombstone policies. It does not build in counter, set, text, list or fractional-index CRDT container types; they are not closed off. The policy registry and versioned protocol leave room for opt-in, versioned additions, and applications can express the same behavior today with custom resolvers or append-only rows. Robustness takes priority over breadth: deterministic convergence, typed conflicts, bounded memory and crash-safe apply are required for every policy, present or future. CR-SQLite, the closest mature SQL-row replication project, makes LWW the default column CRDT, provides a dedicated fractional-index column with its own generator API, and explicitly does not support counters (`vlcn.io/docs/cr-sqlite/crdts/column-crdts`, retrieved 2026-12-07). Loro and Automerge provide counters and text/list/map, but as container types in their own document models with their own operation logs (`loro-internal-1.20.0/src/state/counter_state.rs:16-32`, `src/handler.rs:504`; `automerge-0.12.0/src/value.rs:10-29`). A second data model would break the schema-agnostic SQL design. Applications needing a counter should store an append-only log and aggregate it, or supply a custom resolver; an ordered list can use an ordinary order column under LWW.
+5. **At-rest encryption — decision.** Planned but not yet implemented. TLS 1.3 with pinned identities protects data in transit; local SQLite files are not encrypted today. None of the studied replication projects encrypts its operation log, and implementing a new crypto layer would violate the rule against do-it-yourself cryptography. Applications can place the database on an encrypted filesystem or volume. Recorded in `docs/limitations.md`.
+6. **Tailoring schema — user decision.** Not a design input. The user described the tailoring application as one example of a class of software, not the target of this crate. §11 remains an illustration only.
 
 ---
 
@@ -298,7 +299,30 @@ The user supplied the README of the private repo `nexoratechsolutions/tailoring-
 
 Replicord must not encode tailoring-specific tables or field names in its core. An example will show migration from an outbox-based sync to peer-to-peer replication and removal of the D1 sync dependency.
 
-## 12. Sources
+## 12. Mature CRDT library survey (2026-12-07)
+
+Method: primary project docs and downloaded crate sources, with the `crdt.tech` community index used only to locate projects. Retrieved 2026-12-07.
+
+| Library | Data model | Types | Boundary relevant to Replicord |
+|---|---|---|---|
+| CR-SQLite | SQLite rows with per-column clocks | LWW for all CRR columns by default; fractional index as a dedicated column CRDT; counters explicitly unsupported | Closest analogue. Borrow LWW, per-column merges and causal-length tombstones; reject its CRR restrictions and dedicated column types as constraints on arbitrary schemas. |
+| Loro | Document with a replayable event graph | text, list, movable list, map, movable tree, counter | Rust core, but a document model with its own operation log; not row-based SQL replication. |
+| Automerge | JSON document | map, list and text objects | Rust core with networking and storage in a separate `automerge-repo` layer; not row-based SQL replication. |
+| Yjs | Shared types over a CRDT framework | `YMap`, `YArray`, `YText` | Web-oriented JavaScript framework; neither Rust nor SQL. |
+
+Evidence: [cr-sqlite column CRDTs](https://vlcn.io/docs/cr-sqlite/crdts/column-crdts), [crdt.tech implementation index](https://crdt.tech/implementations), [Yjs README](https://github.com/yjs/yjs/blob/main/README.md), [Automerge docs](https://automerge.org/docs/) (which describe a network-agnostic data-structure library with bindings in separate libraries), and the source artifacts listed in §13. Loro and Automerge type evidence was read in source, not inferred from their docs: `loro-internal-1.20.0/src/state/counter_state.rs:16-32`, `src/handler.rs:504`, and `automerge-0.12.0/src/value.rs:10-29`.
+
+Decision: keep the SQL row model. Report-only conflicts remain the default; opt-in scalar LWW, custom resolvers, append-only and tombstone policies cover the conflict families without a second data model. Counters, sets, character-level text, fractional ordering and additional transports are planned improvements, not excluded goals. They are not yet built in as first-class column types: today an application can model ordering as an ordinary column and counters as an append-only log, and the versioned policy registry allows dedicated types to be added later without changing the SQL row model.
+
+### Implementation patterns borrowed (2026-12-08)
+
+- **CR-SQLite** keeps a per-table clock table keyed by `(row key, column)` with a `db_version` index (`core/rs/core/src/bootstrap.rs:204-223`) and builds the change query's filters and ordering from the SQLite virtual-table constraints (`core/rs/core/src/changes_vtab.rs:51-140`). Replicord instead keeps one append-only operation log and creates `_replicord_ops_winner` only while a resolved policy needs it; `EXPLAIN QUERY PLAN` confirms that export is a covering index scan and winner lookups stop at the first index entry (`docs/performance.md`).
+- **Loro** charges each parked change an estimated byte size and keeps a running `used_bytes` total (`loro-internal-1.20.0/src/oplog/pending_changes.rs:24-42,76-81,268-269`). Replicord copies that idea at the persistence boundary: `max_pending_bytes` bounds the encoded parked operations in addition to the operation count, and the budget is read once per apply transaction.
+- **rusqlite** exposes `prepare_cached` (`rusqlite-0.43.0/src/cache.rs:38`); its documentation and independent bulk-insert measurements show that one transaction plus prepared statements is the dominant write optimization. Replicord builds each table's SQL at registration, reuses prepared statements, and borrows text/blob parameters instead of copying them.
+- **Rust Performance Book** (`https://nnethercote.github.io/perf-book/heap-allocations.html`) attributes measurable cost to allocation rate. The write and apply paths therefore avoid per-operation SQL formatting, `rusqlite::Value` clones, and a full pending-table scan.
+- **Rust API Guidelines** (`https://rust-lang.github.io/api-guidelines/`) motivate the `#[must_use]` pruning report, `Debug` implementations on public handles, and compile-time `Send`/`Sync` assertions for public types (`crates/replicord/tests/api_contract.rs`).
+
+## 13. Sources
 
 - [cr-sqlite README](https://github.com/vlcn-io/cr-sqlite) and [constraints](https://vlcn.io/docs/cr-sqlite/constraints) — CRDT/CRR model, `crsql_changes`, perf note, constraints.
 - [SQLite Session Extension](https://sqlite.org/sessionintro.html) — limitations, changeset/patchset, conflict handling, compile flags.
@@ -318,4 +342,5 @@ Replicord must not encode tailoring-specific tables or field names in its core. 
 - [rustls 0.23.48 source](https://docs.rs/rustls/0.23.48/src/rustls/index.html) (`crypto/ring/mod.rs`, `webpki/verify.rs`) and [WebPkiClientVerifier docs](https://docs.rs/rustls/0.23.48/rustls/server/struct.WebPkiClientVerifier.html) — ED25519 signature support and pinned mandatory client certificates (verified 2026-12-07).
 - [rcgen crate metadata](https://crates.io/api/v1/crates/rcgen) — self-signed certificate generation candidate (verified 2026-12-07).
 - [SQLite CREATE TRIGGER](https://sqlite.org/lang_createtrigger.html) and [application-defined functions](https://www.sqlite.org/appfunc.html) — trigger schema restrictions, `WHEN`, and connection-scoped functions (verified 2026-12-07).
-- Source study artifacts kept at `/tmp/opencode/replicord-src/`: `cr-sqlite/core/rs/core/src/{triggers.rs,local_writes/after_update.rs,changes_vtab_write.rs}`, `loro-internal-1.20.0/src/oplog/pending_changes.rs`, `automerge-0.12.0/src/sync.rs`, `rusqlite-0.43.0/src/session.rs`, `iroh-1.6.0/src/endpoint.rs` (retrieved 2026-12-07).
+- Source study artifacts kept at `/tmp/opencode/replicord-src/`: `cr-sqlite/core/rs/core/src/{triggers.rs,local_writes/after_update.rs,changes_vtab_write.rs}`, `loro-internal-1.20.0/src/{oplog/pending_changes.rs,state/counter_state.rs,handler.rs}`, `automerge-0.12.0/src/{sync.rs,value.rs}`, `rusqlite-0.43.0/src/session.rs`, `iroh-1.6.0/src/endpoint.rs` (retrieved 2026-12-07).
+- [CR-SQLite column CRDTs](https://vlcn.io/docs/cr-sqlite/crdts/column-crdts), [crdt.tech implementation index](https://crdt.tech/implementations), [Yjs README](https://github.com/yjs/yjs/blob/main/README.md) — library survey and CRDT type evidence (retrieved 2026-12-07).

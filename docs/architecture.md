@@ -6,7 +6,7 @@
 |---|---|
 | `replicord-core` | Values, operation model, version vectors, wire messages, sync state machine. No I/O, no SQLite. |
 | `replicord-sqlite` | Metadata schema, transactional capture, operation log, pending buffer, apply engine. |
-| `replicord-transport` | Length-delimited framing over any blocking byte stream. |
+| `replicord-transport` | Length-delimited framing over any blocking byte stream, plus TCP, Unix-socket, stdio, mutual-TLS, and WebSocket carriers. |
 | `replicord-testing` | In-memory duplex, failure injection, test helpers. |
 | `replicord` | Facade and re-exports. |
 
@@ -81,10 +81,11 @@ Two peers run one two-phase exchange:
 4. Any error is reported to the peer as an `Abort` frame with a typed code, so
    both sides fail with the same reason instead of waiting.
 
-A sender caps a batch by operation count and by an estimated byte budget before
-encoding it. A batch that would make no progress (the peer is blocked on a
-third-party dependency) ends the phase without looping, and is reported as
-`stalled`.
+A sender caps a batch by operation count and by the configured frame budget
+before encoding it. The store is given the same byte budget while reading the
+log, so an export cannot materialize an unbounded batch of large values. A
+batch that would make no progress (the peer is blocked on a third-party
+dependency) ends the phase without looping, and is reported as `stalled`.
 
 ## Storage layout
 
@@ -108,6 +109,9 @@ build is rejected; migrations are forward-only and transactional.
   never sees a write whose log entry was lost.
 - Apply runs in one `BEGIN IMMEDIATE` transaction; the process crashing before
   commit leaves no partial state.
+- SQL for each registered table is built once at registration and prepared
+  statements are cached; the write and apply paths do not format SQL or clone
+  text and blob parameters per operation.
 - The receiver acknowledges only after commit. A crash in between causes the
   sender to retransmit, and the receiver's identity-based dedupe makes the
   retransmission a no-op.

@@ -50,8 +50,8 @@ pub trait ReplicaStore {
     fn summary(&self) -> Result<VersionVector>;
 
     /// Up to `limit` operations that `peer` does not hold yet, ordered by
-    /// origin and counter.
-    fn ops_after(&self, peer: &VersionVector, limit: usize) -> Result<Vec<Op>>;
+    /// origin and counter, and at most roughly `max_bytes` of encoded data.
+    fn ops_after(&self, peer: &VersionVector, limit: usize, max_bytes: usize) -> Result<Vec<Op>>;
 
     /// Validate and apply operations idempotently. Operations whose
     /// dependencies are missing are buffered, never applied out of order.

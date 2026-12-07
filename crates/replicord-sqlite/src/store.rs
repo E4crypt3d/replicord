@@ -39,6 +39,11 @@ pub struct ReplicaConfig {
     pub busy_timeout: Duration,
     /// Ceiling on operations parked because a dependency is missing.
     pub max_pending_ops: usize,
+    /// Ceiling on the encoded bytes parked because a dependency is missing.
+    ///
+    /// Parked operations are resent and must not exhaust memory or disk while
+    /// a gap in the log is repaired.
+    pub max_pending_bytes: usize,
     /// Enable SQLite recursive triggers on this connection.
     ///
     /// Required for `INSERT OR REPLACE` to emit the implicit delete to the
@@ -56,6 +61,7 @@ impl ReplicaConfig {
             synchronous: Synchronous::Full,
             busy_timeout: Duration::from_secs(5),
             max_pending_ops: 100_000,
+            max_pending_bytes: 64 * 1024 * 1024,
             recursive_triggers: false,
         }
     }
@@ -73,6 +79,8 @@ pub struct Replica {
     tables: TableRegistry,
     fingerprint: [u8; 32],
     max_pending_ops: usize,
+    max_pending_bytes: usize,
+    sql: std::collections::BTreeMap<String, TableSql>,
     resolvers: ResolverRegistry,
 }
 
@@ -144,6 +152,10 @@ impl Replica {
             tables.values().any(|meta| policy_is_resolved(&meta.policy)),
         )?;
         let fingerprint = schema::global_fingerprint(&tables)?;
+        let sql = tables
+            .values()
+            .map(|meta| (meta.name.clone(), build_table_sql(meta)))
+            .collect();
 
         Ok(Self {
             conn,
@@ -152,6 +164,8 @@ impl Replica {
             tables,
             fingerprint,
             max_pending_ops: config.max_pending_ops,
+            max_pending_bytes: config.max_pending_bytes,
+            sql,
             resolvers: ResolverRegistry::new(),
         })
     }
@@ -230,6 +244,8 @@ impl Replica {
         capture::install_triggers(tx.conn, &inspected)?;
         tx.commit()?;
 
+        self.sql
+            .insert(table.to_owned(), build_table_sql(&inspected));
         self.tables.insert(table.to_owned(), inspected.clone());
         schema::ensure_winner_index(
             &self.conn,
@@ -274,6 +290,8 @@ impl Replica {
         capture::install_triggers(tx.conn, &inspected)?;
         tx.commit()?;
 
+        self.sql
+            .insert(table.to_owned(), build_table_sql(&inspected));
         self.tables.insert(table.to_owned(), inspected.clone());
         schema::ensure_winner_index(
             &self.conn,
@@ -379,10 +397,16 @@ impl Replica {
     }
 
     /// Incremental export: operations this replica holds that `peer` does not.
-    pub fn ops_after(&self, peer: &VersionVector, limit: usize) -> Result<Vec<Op>> {
+    pub fn ops_after(
+        &self,
+        peer: &VersionVector,
+        limit: usize,
+        max_bytes: usize,
+    ) -> Result<Vec<Op>> {
         if limit == 0 {
             return Ok(Vec::new());
         }
+        let mut total_bytes = 0usize;
         let clock = read_clock(&self.conn)?;
         let deficits: Vec<(PeerId, u64)> = clock
             .iter()
@@ -438,7 +462,7 @@ impl Replica {
                     .map_err(|_| Error::CorruptMetadata("negative lamport".into()))?;
                 let kind = ChangeKind::from_code(kind)
                     .ok_or_else(|| Error::CorruptMetadata(format!("unknown change kind {kind}")))?;
-                result.push(Op {
+                let op = Op {
                     id: OpId::new(origin, counter),
                     deps: deps.remove(&counter).unwrap_or_default(),
                     lamport,
@@ -467,7 +491,15 @@ impl Replica {
                             })?)?,
                         },
                     },
-                });
+                };
+                let size = op
+                    .approximate_size()
+                    .saturating_add(op.deps.len().saturating_mul(40));
+                if !result.is_empty() && total_bytes.saturating_add(size) > max_bytes {
+                    return Ok(result);
+                }
+                total_bytes = total_bytes.saturating_add(size);
+                result.push(op);
             }
         }
         Ok(result)
@@ -667,11 +699,12 @@ impl Replica {
         let capture_guard = CaptureOff::new(Arc::clone(&self.capture));
         let mut clock = read_clock(tx.conn)?;
         let mut report = ApplyReport::default();
+        let mut pending = pending_usage(tx.conn)?;
 
         for op in ops {
-            self.consider(tx.conn, op, &mut clock, &mut report)?;
+            self.consider(tx.conn, op, &mut clock, &mut report, &mut pending)?;
         }
-        self.drain_pending(tx.conn, &mut clock, &mut report)?;
+        self.drain_pending(tx.conn, &mut clock, &mut report, &mut pending)?;
 
         // Durability only needs the final prefix per origin for this commit;
         // intermediate values were evaluated in memory.
@@ -687,6 +720,7 @@ impl Replica {
         op: &Op,
         clock: &mut VersionVector,
         report: &mut ApplyReport,
+        pending_usage: &mut PendingUsage,
     ) -> Result<()> {
         op.validate().map_err(|error| Error::InvalidOperation {
             op: op.id.to_string(),
@@ -711,17 +745,23 @@ impl Replica {
             if pending_contains(conn, op.id)? {
                 report.duplicates += 1;
             } else {
-                let pending: i64 =
-                    conn.query_row("SELECT count(*) FROM _replicord_pending", [], |row| {
-                        row.get(0)
-                    })?;
-                if pending as usize >= self.max_pending_ops {
+                let encoded = postcard::to_allocvec(op)?;
+                if pending_usage.ops >= self.max_pending_ops {
                     return Err(Error::ResourceLimit(format!(
                         "{} parked operations reached the configured maximum of {}",
-                        pending, self.max_pending_ops
+                        pending_usage.ops, self.max_pending_ops
                     )));
                 }
-                store_pending(conn, op)?;
+                let projected = pending_usage.bytes.saturating_add(encoded.len());
+                if projected > self.max_pending_bytes {
+                    return Err(Error::ResourceLimit(format!(
+                        "this operation would park {projected} bytes, above the configured maximum of {}",
+                        self.max_pending_bytes
+                    )));
+                }
+                store_pending(conn, op, &encoded)?;
+                pending_usage.ops += 1;
+                pending_usage.bytes = projected;
                 report.buffered += 1;
             }
             return Ok(());
@@ -774,19 +814,27 @@ impl Replica {
     }
 
     fn write_change(&self, conn: &Connection, op: &Op, meta: &TableMeta) -> Result<Outcome> {
+        let sql = self
+            .sql
+            .get(&meta.name)
+            .ok_or_else(|| Error::TableNotRegistered {
+                table: meta.name.clone(),
+            })?;
         match &op.change {
             Change::Insert { row } => match &meta.policy.default {
-                ConflictPolicy::ReportOnly => self.report_only_insert(conn, meta, row),
+                ConflictPolicy::ReportOnly => self.report_only_insert(conn, sql, row),
                 // Presence conflicts have no single column on which a custom
                 // resolver could decide, so custom tables use the same
                 // deterministic rule as LWW for insert/delete.
                 ConflictPolicy::Lww | ConflictPolicy::Custom(_) => {
-                    self.lww_insert(conn, op, meta, row)
+                    self.lww_insert(conn, op, meta, sql, row)
                 }
             },
             Change::Delete { .. } => match &meta.policy.default {
-                ConflictPolicy::ReportOnly => self.report_only_delete(conn, op, meta),
-                ConflictPolicy::Lww | ConflictPolicy::Custom(_) => self.lww_delete(conn, op, meta),
+                ConflictPolicy::ReportOnly => self.report_only_delete(conn, op, sql),
+                ConflictPolicy::Lww | ConflictPolicy::Custom(_) => {
+                    self.lww_delete(conn, op, meta, sql)
+                }
             },
             Change::Update {
                 column,
@@ -794,12 +842,10 @@ impl Replica {
                 after,
             } => match meta.policy.for_column(column).clone() {
                 ConflictPolicy::ReportOnly => {
-                    self.report_only_update(conn, op, meta, column, before, after)
+                    self.report_only_update(conn, op, sql, column, before, after)
                 }
-                ConflictPolicy::Lww => self.lww_update(conn, op, meta, column, after),
-                ConflictPolicy::Custom(name) => {
-                    self.custom_update(conn, op, meta, column, after, &name)
-                }
+                ConflictPolicy::Lww => self.lww_update(conn, op, meta, sql, column, after),
+                ConflictPolicy::Custom(_) => self.custom_update(conn, op, meta, sql, column, after),
             },
         }
     }
@@ -807,10 +853,10 @@ impl Replica {
     fn report_only_insert(
         &self,
         conn: &Connection,
-        meta: &TableMeta,
+        sql: &TableSql,
         row: &[SqlValue],
     ) -> Result<Outcome> {
-        match insert_row(conn, meta, row) {
+        match insert_row(conn, &sql.insert, row) {
             Ok(()) => Ok(Outcome::Applied),
             Err(Error::Sqlite(error)) if is_constraint_violation(&error) => {
                 Ok(Outcome::Conflict(format!("constraint violation: {error}")))
@@ -823,28 +869,29 @@ impl Replica {
         &self,
         conn: &Connection,
         op: &Op,
-        meta: &TableMeta,
+        sql: &TableSql,
         column: &str,
         before: &SqlValue,
         after: &SqlValue,
     ) -> Result<Outcome> {
         // Conditional update: a single statement covers the common case, and
         // the before-value comparison is null-safe (`IS`).
-        let sql = format!(
-            "UPDATE {} SET {} = ?1 WHERE {} AND {} IS ?{}",
-            capture::quote_ident(&meta.name),
-            capture::quote_ident(column),
-            pk_predicate(meta, 2),
-            capture::quote_ident(column),
-            op.pk.len() + 2
-        );
+        let statement =
+            sql.update_report_only
+                .get(column)
+                .ok_or_else(|| Error::TableNotRegistered {
+                    table: op.table.clone(),
+                })?;
         let mut params = Vec::with_capacity(op.pk.len() + 2);
-        params.push(values::to_value(after));
-        params.extend(op.pk.iter().map(values::to_value));
-        params.push(values::to_value(before));
-        match conn.execute(&sql, rusqlite::params_from_iter(&params)) {
+        params.push(after);
+        params.extend(op.pk.iter());
+        params.push(before);
+        match conn.execute(
+            statement,
+            rusqlite::params_from_iter(params.iter().copied().map(values::Param)),
+        ) {
             Ok(1) => Ok(Outcome::Applied),
-            Ok(_) => match read_column(conn, meta, &op.pk, column)? {
+            Ok(_) => match read_column(conn, sql, &op.pk, column)? {
                 None => Ok(Outcome::Conflict("row does not exist for update".into())),
                 Some(current) if current == *after => Ok(Outcome::Noop),
                 Some(_) => Ok(Outcome::Conflict(
@@ -858,14 +905,11 @@ impl Replica {
         }
     }
 
-    fn report_only_delete(&self, conn: &Connection, op: &Op, meta: &TableMeta) -> Result<Outcome> {
-        let sql = format!(
-            "DELETE FROM {} WHERE {}",
-            capture::quote_ident(&meta.name),
-            pk_predicate(meta, 1)
-        );
-        let params = op.pk.iter().map(values::to_value).collect::<Vec<Value>>();
-        match conn.execute(&sql, rusqlite::params_from_iter(&params)) {
+    fn report_only_delete(&self, conn: &Connection, op: &Op, sql: &TableSql) -> Result<Outcome> {
+        match conn.execute(
+            &sql.delete,
+            rusqlite::params_from_iter(op.pk.iter().map(values::Param)),
+        ) {
             Ok(0) => Ok(Outcome::Noop),
             Ok(_) => Ok(Outcome::Applied),
             Err(error) if is_constraint_violation(&error) => {
@@ -880,17 +924,18 @@ impl Replica {
         conn: &Connection,
         op: &Op,
         meta: &TableMeta,
+        sql: &TableSql,
         row: &[SqlValue],
     ) -> Result<Outcome> {
         let incoming = stamp_of(op);
         let winner = presence_winner(conn, meta, &op.pk)?;
-        match read_row(conn, meta, &op.pk)? {
+        match read_row(conn, sql, meta.columns.len(), &op.pk)? {
             Some(existing) => match winner {
                 Some(winner) if incoming > winner.stamp => {
                     if existing == row {
                         return Ok(Outcome::Noop);
                     }
-                    match replace_row(conn, meta, &op.pk, row)? {
+                    match replace_row(conn, sql, &op.pk, row)? {
                         None => Ok(Outcome::Applied),
                         Some(reason) => Ok(Outcome::Conflict(reason)),
                     }
@@ -908,13 +953,19 @@ impl Replica {
                         return Ok(Outcome::Superseded);
                     }
                 }
-                self.report_only_insert(conn, meta, row)
+                self.report_only_insert(conn, sql, row)
             }
         }
     }
 
-    fn lww_delete(&self, conn: &Connection, op: &Op, meta: &TableMeta) -> Result<Outcome> {
-        if read_row(conn, meta, &op.pk)?.is_none() {
+    fn lww_delete(
+        &self,
+        conn: &Connection,
+        op: &Op,
+        meta: &TableMeta,
+        sql: &TableSql,
+    ) -> Result<Outcome> {
+        if read_row(conn, sql, meta.columns.len(), &op.pk)?.is_none() {
             return Ok(Outcome::Noop);
         }
         let incoming = stamp_of(op);
@@ -923,13 +974,10 @@ impl Replica {
                 return Ok(Outcome::Superseded);
             }
         }
-        let sql = format!(
-            "DELETE FROM {} WHERE {}",
-            capture::quote_ident(&meta.name),
-            pk_predicate(meta, 1)
-        );
-        let params = op.pk.iter().map(values::to_value).collect::<Vec<Value>>();
-        match conn.execute(&sql, rusqlite::params_from_iter(&params)) {
+        match conn.execute(
+            &sql.delete,
+            rusqlite::params_from_iter(op.pk.iter().map(values::Param)),
+        ) {
             Ok(_) => Ok(Outcome::Applied),
             Err(error) if is_constraint_violation(&error) => {
                 Ok(Outcome::Conflict(format!("constraint violation: {error}")))
@@ -943,11 +991,12 @@ impl Replica {
         conn: &Connection,
         op: &Op,
         meta: &TableMeta,
+        sql: &TableSql,
         column: &str,
         after: &SqlValue,
     ) -> Result<Outcome> {
         let incoming = stamp_of(op);
-        let current = read_column(conn, meta, &op.pk, column)?;
+        let current = read_column(conn, sql, &op.pk, column)?;
         let Some(current) = current else {
             return Ok(match presence_winner(conn, meta, &op.pk)? {
                 Some(winner) if winner.kind == ChangeKind::Delete && incoming > winner.stamp => {
@@ -965,7 +1014,7 @@ impl Replica {
         if current == *after {
             return Ok(Outcome::Noop);
         }
-        match update_column(conn, meta, &op.pk, column, after) {
+        match update_column(conn, sql, &op.pk, column, after) {
             Ok(()) => Ok(Outcome::Applied),
             Err(Error::Sqlite(error)) if is_constraint_violation(&error) => {
                 Ok(Outcome::Conflict(format!("constraint violation: {error}")))
@@ -979,15 +1028,23 @@ impl Replica {
         conn: &Connection,
         op: &Op,
         meta: &TableMeta,
+        sql: &TableSql,
         column: &str,
         after: &SqlValue,
-        name: &str,
     ) -> Result<Outcome> {
+        let name = match meta.policy.for_column(column) {
+            ConflictPolicy::Custom(name) => name,
+            _ => {
+                return Err(Error::CorruptMetadata(
+                    "custom resolver invoked for a non-custom column".into(),
+                ))
+            }
+        };
         let resolver = self
             .resolvers
             .get(name)
             .ok_or_else(|| Error::UnknownResolver(name.to_owned()))?;
-        let Some(local) = read_column(conn, meta, &op.pk, column)? else {
+        let Some(local) = read_column(conn, sql, &op.pk, column)? else {
             return Ok(Outcome::Conflict("row does not exist for update".into()));
         };
         let context = ResolveContext {
@@ -1008,7 +1065,7 @@ impl Replica {
         if local == value {
             return Ok(Outcome::Noop);
         }
-        match update_column(conn, meta, &op.pk, column, &value) {
+        match update_column(conn, sql, &op.pk, column, &value) {
             Ok(()) => Ok(Outcome::Applied),
             Err(Error::Sqlite(error)) if is_constraint_violation(&error) => {
                 Ok(Outcome::Conflict(format!("constraint violation: {error}")))
@@ -1022,22 +1079,24 @@ impl Replica {
         conn: &Connection,
         clock: &mut VersionVector,
         report: &mut ApplyReport,
+        pending_usage: &mut PendingUsage,
     ) -> Result<()> {
-        let initial = load_pending(conn)?;
-        if initial.is_empty() {
+        if pending_usage.ops == 0 {
             return Ok(());
         }
-        let mut passes = initial.len() + 1;
+        let mut passes = pending_usage.ops + 1;
         loop {
             let pending = load_pending(conn)?;
             if pending.is_empty() {
                 return Ok(());
             }
             let mut progressed = false;
-            for op in pending {
+            for (op, encoded_len) in pending {
                 if deps_satisfied(&op.deps, clock) {
                     self.apply_ready(conn, &op, clock, report)?;
                     delete_pending(conn, op.id)?;
+                    pending_usage.ops = pending_usage.ops.saturating_sub(1);
+                    pending_usage.bytes = pending_usage.bytes.saturating_sub(encoded_len);
                     report.drained += 1;
                     progressed = true;
                 }
@@ -1063,8 +1122,13 @@ impl ReplicaStore for Replica {
         Ok(Replica::summary(self)?)
     }
 
-    fn ops_after(&self, peer: &VersionVector, limit: usize) -> CoreResult<Vec<Op>> {
-        Ok(Replica::ops_after(self, peer, limit)?)
+    fn ops_after(
+        &self,
+        peer: &VersionVector,
+        limit: usize,
+        max_bytes: usize,
+    ) -> CoreResult<Vec<Op>> {
+        Ok(Replica::ops_after(self, peer, limit, max_bytes)?)
     }
 
     fn apply(&mut self, ops: &[Op]) -> CoreResult<ApplyReport> {
@@ -1096,6 +1160,7 @@ impl Default for PrunePolicy {
 }
 
 /// What a pruning pass removed.
+#[must_use]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PruneReport {
     /// Operations deleted.
@@ -1309,13 +1374,13 @@ fn pending_contains(conn: &Connection, id: OpId) -> Result<bool> {
     Ok(exists)
 }
 
-fn store_pending(conn: &Connection, op: &Op) -> Result<()> {
+fn store_pending(conn: &Connection, op: &Op, encoded: &[u8]) -> Result<()> {
     conn.execute(
         "INSERT OR IGNORE INTO _replicord_pending(origin_id, counter, op) VALUES (?1, ?2, ?3)",
         rusqlite::params![
             op.id.origin.as_bytes().as_slice(),
             counter_to_i64(op.id.counter)?,
-            postcard::to_allocvec(op)?
+            encoded
         ],
     )?;
     Ok(())
@@ -1329,16 +1394,37 @@ fn delete_pending(conn: &Connection, id: OpId) -> Result<()> {
     Ok(())
 }
 
-fn load_pending(conn: &Connection) -> Result<Vec<Op>> {
+#[derive(Clone, Copy, Debug, Default)]
+struct PendingUsage {
+    ops: usize,
+    bytes: usize,
+}
+
+fn pending_usage(conn: &Connection) -> Result<PendingUsage> {
+    let (ops, bytes): (i64, i64) = conn.query_row(
+        "SELECT count(*), COALESCE(SUM(length(op)), 0) FROM _replicord_pending",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(PendingUsage {
+        ops: usize::try_from(ops).unwrap_or(usize::MAX),
+        bytes: usize::try_from(bytes).unwrap_or(usize::MAX),
+    })
+}
+
+fn load_pending(conn: &Connection) -> Result<Vec<(Op, usize)>> {
     let mut statement =
-        conn.prepare("SELECT op FROM _replicord_pending ORDER BY origin_id, counter")?;
+        conn.prepare("SELECT op, length(op) FROM _replicord_pending ORDER BY origin_id, counter")?;
     let rows = statement
-        .query_map([], |row| row.get::<_, Vec<u8>>(0))?
+        .query_map([], |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.into_iter()
-        .map(|bytes| {
-            postcard::from_bytes::<Op>(&bytes)
-                .map_err(|error| Error::CorruptMetadata(format!("pending operation: {error}")))
+        .map(|(bytes, len)| {
+            let op = postcard::from_bytes::<Op>(&bytes)
+                .map_err(|error| Error::CorruptMetadata(format!("pending operation: {error}")))?;
+            Ok((op, usize::try_from(len).unwrap_or(usize::MAX)))
         })
         .collect()
 }
@@ -1441,48 +1527,107 @@ fn pk_predicate(meta: &TableMeta, first_param: usize) -> String {
         .join(" AND ")
 }
 
-fn read_row(conn: &Connection, meta: &TableMeta, pk: &[SqlValue]) -> Result<Option<Vec<SqlValue>>> {
+/// Statements for one registered table, built once.
+///
+/// Apply runs one statement per operation; formatted SQL on that path would
+/// allocate and defeat `prepare_cached`.
+#[derive(Clone, Debug)]
+struct TableSql {
+    insert: String,
+    delete: String,
+    select_all: String,
+    update_lww: std::collections::BTreeMap<String, String>,
+    update_report_only: std::collections::BTreeMap<String, String>,
+    select_column: std::collections::BTreeMap<String, String>,
+}
+
+fn build_table_sql(meta: &TableMeta) -> TableSql {
+    let table = capture::quote_ident(&meta.name);
     let columns = meta
         .columns
         .iter()
         .map(|column| capture::quote_ident(column))
+        .collect::<Vec<_>>();
+    let placeholders = (1..=columns.len())
+        .map(|index| format!("?{index}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let sql = format!(
-        "SELECT {columns} FROM {} WHERE {}",
-        capture::quote_ident(&meta.name),
-        pk_predicate(meta, 1)
-    );
-    let params = pk.iter().map(values::to_value).collect::<Vec<Value>>();
-    let mut statement = conn.prepare_cached(&sql)?;
+    let pk = pk_predicate(meta, 1);
+    let pk_after_value = pk_predicate(meta, 2);
+
+    let mut update_lww = std::collections::BTreeMap::new();
+    let mut update_report_only = std::collections::BTreeMap::new();
+    let mut select_column = std::collections::BTreeMap::new();
+    for column in &meta.columns {
+        let quoted = capture::quote_ident(column);
+        update_lww.insert(
+            column.clone(),
+            format!("UPDATE {table} SET {quoted} = ?1 WHERE {pk_after_value}"),
+        );
+        update_report_only.insert(
+            column.clone(),
+            format!(
+                "UPDATE {table} SET {quoted} = ?1 WHERE {pk_after_value} AND {quoted} IS ?{}",
+                meta.pk_columns.len() + 2
+            ),
+        );
+        select_column.insert(
+            column.clone(),
+            format!("SELECT {quoted} FROM {table} WHERE {pk}"),
+        );
+    }
+
+    TableSql {
+        insert: format!(
+            "INSERT INTO {table} ({}) VALUES ({placeholders})",
+            columns.join(", ")
+        ),
+        delete: format!("DELETE FROM {table} WHERE {pk}"),
+        select_all: format!("SELECT {} FROM {table} WHERE {pk}", columns.join(", ")),
+        update_lww,
+        update_report_only,
+        select_column,
+    }
+}
+
+fn read_row(
+    conn: &Connection,
+    sql: &TableSql,
+    column_count: usize,
+    pk: &[SqlValue],
+) -> Result<Option<Vec<SqlValue>>> {
+    let mut statement = conn.prepare_cached(&sql.select_all)?;
     let row: Option<Vec<Value>> = statement
-        .query_row(rusqlite::params_from_iter(&params), |row| {
-            let mut values = Vec::with_capacity(meta.columns.len());
-            for index in 0..meta.columns.len() {
-                values.push(row.get::<_, Value>(index)?);
-            }
-            Ok(values)
-        })
+        .query_row(
+            rusqlite::params_from_iter(pk.iter().map(values::Param)),
+            |row| {
+                let mut values = Vec::with_capacity(column_count);
+                for index in 0..column_count {
+                    values.push(row.get::<_, Value>(index)?);
+                }
+                Ok(values)
+            },
+        )
         .optional()?;
     Ok(row.map(|row| row.into_iter().map(values::from_value).collect()))
 }
 
 fn read_column(
     conn: &Connection,
-    meta: &TableMeta,
+    sql: &TableSql,
     pk: &[SqlValue],
     column: &str,
 ) -> Result<Option<SqlValue>> {
-    let sql = format!(
-        "SELECT {} FROM {} WHERE {}",
-        capture::quote_ident(column),
-        capture::quote_ident(&meta.name),
-        pk_predicate(meta, 1)
-    );
-    let params = pk.iter().map(values::to_value).collect::<Vec<Value>>();
-    let mut statement = conn.prepare_cached(&sql)?;
+    let statement = sql
+        .select_column
+        .get(column)
+        .ok_or_else(|| Error::CorruptMetadata(format!("query for unknown column `{column}`")))?;
+    let mut statement = conn.prepare_cached(statement)?;
     let value: Option<Value> = statement
-        .query_row(rusqlite::params_from_iter(&params), |row| row.get(0))
+        .query_row(
+            rusqlite::params_from_iter(pk.iter().map(values::Param)),
+            |row| row.get(0),
+        )
         .optional()?;
     Ok(value.map(values::from_value))
 }
@@ -1580,42 +1725,32 @@ fn column_winner(
     }))
 }
 
-fn insert_row(conn: &Connection, meta: &TableMeta, row: &[SqlValue]) -> Result<()> {
-    let columns = meta
-        .columns
-        .iter()
-        .map(|column| capture::quote_ident(column))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let placeholders = (1..=row.len())
-        .map(|index| format!("?{index}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let sql = format!(
-        "INSERT INTO {} ({columns}) VALUES ({placeholders})",
-        capture::quote_ident(&meta.name)
-    );
-    let params = row.iter().map(values::to_value).collect::<Vec<Value>>();
-    conn.execute(&sql, rusqlite::params_from_iter(&params))?;
+fn insert_row(conn: &Connection, sql: &str, row: &[SqlValue]) -> Result<()> {
+    conn.execute(
+        sql,
+        rusqlite::params_from_iter(row.iter().map(values::Param)),
+    )?;
     Ok(())
 }
 
 fn update_column(
     conn: &Connection,
-    meta: &TableMeta,
+    sql: &TableSql,
     pk: &[SqlValue],
     column: &str,
     value: &SqlValue,
 ) -> Result<()> {
-    let sql = format!(
-        "UPDATE {} SET {} = ?1 WHERE {}",
-        capture::quote_ident(&meta.name),
-        capture::quote_ident(column),
-        pk_predicate(meta, 2)
-    );
-    let mut params = vec![values::to_value(value)];
-    params.extend(pk.iter().map(values::to_value));
-    conn.execute(&sql, rusqlite::params_from_iter(&params))?;
+    let statement = sql
+        .update_lww
+        .get(column)
+        .ok_or_else(|| Error::CorruptMetadata(format!("update for unknown column `{column}`")))?;
+    let mut params = Vec::with_capacity(pk.len() + 1);
+    params.push(value);
+    params.extend(pk.iter());
+    conn.execute(
+        statement,
+        rusqlite::params_from_iter(params.iter().copied().map(values::Param)),
+    )?;
     Ok(())
 }
 
@@ -1623,21 +1758,17 @@ fn update_column(
 /// savepoint so a constraint failure restores the previous row.
 fn replace_row(
     conn: &Connection,
-    meta: &TableMeta,
+    sql: &TableSql,
     pk: &[SqlValue],
     row: &[SqlValue],
 ) -> Result<Option<String>> {
-    let delete_sql = format!(
-        "DELETE FROM {} WHERE {}",
-        capture::quote_ident(&meta.name),
-        pk_predicate(meta, 1)
-    );
-    let delete_params = pk.iter().map(values::to_value).collect::<Vec<Value>>();
-
     conn.execute_batch("SAVEPOINT replicord_replace")?;
     let result = (|| -> Result<()> {
-        conn.execute(&delete_sql, rusqlite::params_from_iter(&delete_params))?;
-        insert_row(conn, meta, row)
+        conn.execute(
+            &sql.delete,
+            rusqlite::params_from_iter(pk.iter().map(values::Param)),
+        )?;
+        insert_row(conn, &sql.insert, row)
     })();
     match result {
         Ok(()) => {
