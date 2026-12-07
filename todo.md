@@ -112,7 +112,7 @@ items below are honest gaps, not stubs.
 - [x] Criterion-style measurement with hardware, command, and medians in `docs/performance.md`.
 - [x] `cargo deny` configuration and license CI job.
 - [ ] Old-peer <-> new-peer synchronization fixture. Requires a published previous protocol version; none exists yet.
-- [ ] Verify the Rust and SQLite version matrix locally (only Rust 1.99.1 + bundled SQLite 3.54.1 available here; the system-SQLite build compiled, but its runtime version was not exercised).
+- [x] Rust 1.89.0 (declared MSRV) passes `cargo +1.89.0 test --workspace --all-features`. System-SQLite build (`--no-default-features`) compiles; linked system SQLite is 3.46.1 (>= 3.45 guard). Latest stable 1.100.1 and the two preceding releases were not available locally.
 - [ ] True power-loss testing (the crash test simulates process failure, not storage loss).
 
 ## Phase 6 — Public release
