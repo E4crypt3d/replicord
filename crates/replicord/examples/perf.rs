@@ -3,7 +3,9 @@
 
 use std::time::Instant;
 
-use replicord::{Change, Op, OpId, PeerId, Replica, ReplicaConfig, SqlValue, VersionVector};
+use replicord::{
+    Change, Op, OpId, PeerId, Replica, ReplicaConfig, SqlValue, TablePolicy, VersionVector,
+};
 use rusqlite::Connection;
 
 const ROWS: usize = 20_000;
@@ -21,9 +23,15 @@ CREATE TABLE notes (
 "#;
 
 fn open(id: u8) -> Replica {
+    open_with(id, TablePolicy::report_only())
+}
+
+fn open_with(id: u8, policy: TablePolicy) -> Replica {
     let mut replica = Replica::open_in_memory(ReplicaConfig::new(peer(id))).expect("open");
     replica.connection().execute_batch(SCHEMA).expect("schema");
-    replica.register_table("notes").expect("register");
+    replica
+        .register_table_with_policy("notes", policy)
+        .expect("register");
     replica
 }
 
@@ -159,6 +167,39 @@ fn main() {
         let rate = captured_with_origins(origins);
         println!("captured insert with {origins} known origins: {rate:.0} rows/s");
     }
+
+    let lww_source = open_with(3, TablePolicy::lww());
+    lww_source
+        .connection()
+        .execute_batch("BEGIN")
+        .expect("begin");
+    for id in 0..ROWS {
+        lww_source
+            .connection()
+            .execute(
+                "INSERT INTO notes(id, body) VALUES (?1, ?2)",
+                rusqlite::params![id as i64, "body"],
+            )
+            .expect("insert");
+    }
+    lww_source
+        .connection()
+        .execute_batch("COMMIT")
+        .expect("commit");
+    let lww_target = open_with(4, TablePolicy::lww());
+    let lww_ops = lww_source
+        .ops_after(&VersionVector::new(), ROWS, usize::MAX)
+        .expect("export");
+    let lww_started = Instant::now();
+    for batch in lww_ops.chunks(512) {
+        lww_target.apply_ops(batch).expect("apply");
+    }
+    let lww_time = lww_started.elapsed().as_secs_f64();
+    println!(
+        "apply LWW: {} ops in {lww_time:.3}s ({:.0} ops/s)",
+        lww_ops.len(),
+        lww_ops.len() as f64 / lww_time
+    );
 
     let synced: i64 = target
         .connection()

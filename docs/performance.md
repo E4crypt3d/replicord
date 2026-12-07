@@ -26,9 +26,10 @@ not a promise for a particular application.
 | Path | Rows/ops | Time | Rate |
 |---|---|---|---|
 | Raw SQLite insert | 20,000 | 0.048–0.073 s | 274,000–420,000 rows/s |
-| Captured insert (triggers + log) | 20,000 | 1.03–1.19 s | 16,800–19,000 rows/s |
-| Incremental export | 20,000 ops | 0.031–0.055 s | 360,000–646,000 ops/s |
-| Idempotent apply | 20,000 ops | 0.93–1.22 s | 16,400–21,500 ops/s |
+| Captured insert (triggers + log) | 20,000 | 1.03–1.41 s | 14,100–19,000 rows/s |
+| Incremental export | 20,000 ops | 0.031–0.085 s | 235,000–646,000 ops/s |
+| Idempotent apply, report-only | 20,000 ops | 0.93–1.22 s | 16,400–21,500 ops/s |
+| Idempotent apply, LWW | 20,000 ops | 1.52–1.55 s | 12,900–13,100 ops/s |
 
 Storing and advancing the Lamport counter in `_replicord_state` adds one hot-row
 update per captured operation. On this shared VM the effect sits inside the
@@ -62,7 +63,11 @@ transaction:
    replicated column.
 
 Apply adds the data-table write, the `_replicord_ops` insert, one dependency
-row per dependency, and one clock update. The clock itself is persisted once per
+row per dependency, and one clock update. Under LWW every operation also does a
+presence-winner lookup through `_replicord_ops_winner`; for a pure-insert
+workload that costs roughly 40–50% of apply time compared with report-only
+(1.52 s versus about 1.0 s). Report-only pays nothing for a winner index and a
+database without resolved tables does not create one. The clock itself is persisted once per
 batch, and pending-operation usage is read once per batch instead of once per
 buffered operation. SQL text for every table is built at registration; the hot
 path only borrows it.
