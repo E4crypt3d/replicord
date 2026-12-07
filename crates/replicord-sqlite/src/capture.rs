@@ -104,6 +104,9 @@ fn next_counter_expr() -> String {
 /// applied Lamport value, so a local write made after observing a remote
 /// operation always receives a greater timestamp than that operation.
 fn next_lamport_expr() -> &'static str {
+    // One below i64::MAX so the addition cannot produce a REAL value in a
+    // STRICT INTEGER column. At the ceiling the clock stays there; LWW ties
+    // remain deterministic through origin and counter.
     "(SELECT MIN(lamport, 9223372036854775806) FROM _replicord_state WHERE id = 0) + 1"
 }
 
