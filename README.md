@@ -56,6 +56,23 @@ deploy this as the only copy of data.
 - Every received frame is size-limited and validated before a transaction
   starts; hostile input produces typed errors, not panics.
 
+## Not guaranteed
+
+- No central service, cloud relay, or coordination server is required or
+  operated. Peer discovery, NAT traversal, and relay availability are the
+  application's responsibility.
+- No at-rest encryption. Use an encrypted volume if the SQLite file must be
+  protected; TLS protects only data in transit.
+- No first-class counter, set, text, list, or fractional-index CRDT types.
+  Report-only and scalar LWW are the defaults; counters can be modelled as an
+  append-only log or a custom resolver.
+- No automatic handling of locally generated `INTEGER PRIMARY KEY` collisions.
+  Use UUID/ULID keys when several replicas insert rows.
+- No certificate rotation or revocation list; a peer is revoked by removing its
+  certificate from the pinned set.
+- No production-readiness claim. Read [Limitations](docs/limitations.md) before
+  relying on the crate.
+
 ## Documentation
 
 - [Limitations](docs/limitations.md) — read this before designing around the crate.
