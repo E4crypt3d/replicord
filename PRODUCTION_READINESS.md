@@ -18,7 +18,7 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 | Transport independence | In-memory, TCP, Unix, TLS, WebSocket, WSS | Proven on loopback |
 | Memory bounds | Frame, export, pending, peers, values, conflicts | Proven by tests |
 | File-backed performance | 16.4k rows/s bulk; 0.16 ms/commit per row | Partial (one machine) |
-| Schema migration | v1→v2→v3 fixture | Proven |
+| Schema migration | v1→v2→v3→v4 fixture | Proven |
 | MSRV | 1.89 all features | Proven |
 | System SQLite | 3.46.1 full test suite | Proven |
 | Miri (core only) | Nightly 1.102, 19 lib tests | Proven for the pure-Rust core |
@@ -27,7 +27,7 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 | Multi-process writers | Two-process lock and write test | Partial (same replica, lock contention) |
 | Old peer ↔ new peer | No released version/fixture | Not proven |
 | Fuzzing | 60 s, 1.53M decoder inputs, no crash | Partial |
-| Long soak | 60 s, 77,892 rounds, 14,761 sessions, 17 MiB RSS | Partial |
+| Long soak | 300 s, 273,105 rounds, 48,064 sessions, 18.5 MiB RSS | Partial (not hours) |
 | Live Cloudflare Worker / WireGuard | No deployment | Not proven |
 | Windows/macOS | No local runner; CI jobs added | Not proven here |
 | Android/WASM | No target or runner | Not supported |
@@ -59,7 +59,7 @@ These are ordered by data-safety risk:
    connection tests.
 3. **Snapshot onboarding.** Without it, pruning and new peers are incompatible.
    Design: `docs/snapshot.md`. Implementation and tests are the next phase.
-4. **Compatibility fixture.** Freeze protocol v1/metadata v3 and test an old
+4. **Compatibility fixture.** Freeze protocol v1/metadata v4 and test an old
    transcript against the current build.
 5. **Fuzz and soak.** A dedicated `cargo-fuzz` target and an hours-long soak.
 6. **CI matrix.** MSRV all-features, x86_64, macOS/Windows compile checks, Miri

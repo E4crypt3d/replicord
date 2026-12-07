@@ -20,7 +20,7 @@ complete only when its tests and documentation exist.
      replica comes first, merge semantics later.
    - No database-file copy and no fabricated operations in the log.
 4. **Compatibility fixtures.**
-   - Freeze wire protocol v1 and metadata v3 fixtures.
+   - Freeze wire protocol v1 and metadata v4 fixtures.
    - Add a `replicord-compat` test binary that runs the current peer against a
      recorded peer transcript.
 5. **Fuzzing and soak.**

@@ -73,6 +73,9 @@ First implementation of the replication engine.
 - Crash tests SIGKILL a child process before and after commit and verify SQLite
   recovery and log consistency on reopen. These are process-kill tests, not
   power-loss tests.
+- Metadata v4 records the per-origin pruning boundary, so `ops_after` rejects a
+  peer that needs a deleted prefix even when old LWW winner operations were
+  retained. Migration from v1/v2/v3 is automatic.
 - Lamport capture saturates at `i64::MAX` instead of overflowing, so a peer
   that sends a maximal Lamport cannot block later local writes.
 - `ops_after` now returns `Error::HistoryPruned` when a peer needs operations

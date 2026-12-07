@@ -7,11 +7,11 @@ Status: 2026-12-08. Detailed numbers, environment, and commands are in
 
 | Path | Observed (quiet runs) | Notes |
 |---|---|---|
-| Raw SQLite insert | 274k–447k rows/s | Baseline, in-memory |
-| Captured insert | 16.8k–19.0k rows/s | Triggers, log, deps, clock, Lamport |
-| Incremental export | 360k–646k ops/s | Covering index on `(origin, counter)` |
-| Apply, report-only | 16.4k–21.5k ops/s | Data + log + deps + clock |
-| Apply, LWW | 12.9k–13.1k ops/s | Adds a winner-index lookup |
+| Raw SQLite insert | 303k–405k rows/s | Baseline, in-memory |
+| Captured insert | 15.8k–16.6k rows/s | Triggers, log, deps, clock, Lamport |
+| Incremental export | 606k–643k ops/s | Covering index on `(origin, counter)` |
+| Apply, report-only | 15.9k–18.7k ops/s | Data + log + deps + clock |
+| Apply, LWW | 11.4k–11.5k ops/s | Adds a winner-index lookup |
 | Allocations, capture | 15.0/op, 722 B/op | Process-wide, includes SQLite |
 | Allocations, export | 9.2/op, 2,127 B/op | |
 | Allocations, apply | 17.0/op, 1,170 B/op | |

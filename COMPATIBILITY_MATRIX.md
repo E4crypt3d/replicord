@@ -39,7 +39,7 @@ Status: 2026-12-08. `Verified` means a command was run in this environment.
 |---|---|---|
 | Wire envelope | `RPLD`, version 1 | Version mismatch is a typed `IncompatibleProtocol`; no downgrade |
 | Handshake protocol | 1 | Must match exactly |
-| Metadata schema | 3 | v1 → v2 → v3 migration verified from a fixture; newer versions are rejected |
+| Metadata schema | 4 | v1 → v2 → v3 → v4 migration verified from a fixture; newer versions are rejected |
 | Replicated-schema fingerprint | SHA-256 over table shapes and policies | Must match exactly; no automatic negotiation |
 | Old peer ↔ new peer | None released | No fixture exists; requires a published previous protocol version |
 

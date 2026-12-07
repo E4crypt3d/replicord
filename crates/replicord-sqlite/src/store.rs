@@ -465,28 +465,23 @@ impl Replica {
         }
         let per_origin = (limit / deficits.len()).max(1);
 
-        let mut minimum = self
+        let mut pruned = self
             .conn
-            .prepare_cached("SELECT MIN(counter) FROM _replicord_ops WHERE origin_id = ?1")?;
-        for (origin, applied) in &deficits {
+            .prepare_cached("SELECT pruned_through FROM _replicord_gc WHERE origin_id = ?1")?;
+        for (origin, _applied) in &deficits {
             let from = peer.get(origin);
-            let retained: Option<i64> =
-                minimum.query_row([origin.as_bytes().as_slice()], |row| row.get(0))?;
-            if let Some(retained) = retained {
-                let retained = u64::try_from(retained).unwrap_or(0);
-                if from.saturating_add(1) < retained {
+            let through: Option<i64> = pruned
+                .query_row([origin.as_bytes().as_slice()], |row| row.get(0))
+                .optional()?;
+            if let Some(through) = through {
+                let through = u64::try_from(through).unwrap_or(0);
+                if from < through {
                     return Err(Error::HistoryPruned {
                         origin: origin.to_hex(),
                         needed: from.saturating_add(1),
-                        retained_from: retained,
+                        retained_from: through.saturating_add(1),
                     });
                 }
-            } else if *applied > from {
-                return Err(Error::HistoryPruned {
-                    origin: origin.to_hex(),
-                    needed: from.saturating_add(1),
-                    retained_from: applied.saturating_add(1),
-                });
             }
         }
 
@@ -742,6 +737,26 @@ impl Replica {
         )?;
         tx.conn
             .execute_batch("DROP TABLE IF EXISTS temp._replicord_keep")?;
+
+        // A peer that needs a deleted prefix must not be sent a suffix that
+        // can never apply. Record the conservative delete boundary; retained
+        // winner operations below it do not make the prefix complete.
+        for (origin, applied) in clock.iter() {
+            let mut safe = *applied;
+            for (_, progress) in &peers {
+                safe = safe.min(progress.get(origin));
+            }
+            let threshold = safe.min(applied.saturating_sub(retain));
+            if threshold == 0 {
+                continue;
+            }
+            tx.conn.execute(
+                "INSERT INTO _replicord_gc(origin_id, pruned_through) VALUES (?1, ?2)
+                 ON CONFLICT(origin_id) DO UPDATE
+                 SET pruned_through = MAX(pruned_through, excluded.pruned_through)",
+                rusqlite::params![origin.as_bytes().as_slice(), counter_to_i64(threshold)?],
+            )?;
+        }
 
         let after: i64 = tx
             .conn

@@ -6,7 +6,7 @@ use replicord_core::{PeerId, WIRE_VERSION};
 use crate::error::{Error, Result};
 
 /// On-disk layout version of the replication metadata tables.
-pub const METADATA_SCHEMA_VERSION: i64 = 3;
+pub const METADATA_SCHEMA_VERSION: i64 = 4;
 
 const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS _replicord_state (
@@ -75,6 +75,11 @@ CREATE TABLE IF NOT EXISTS _replicord_peers (
     applied    BLOB    NOT NULL,
     updated_at INTEGER NOT NULL
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS _replicord_gc (
+    origin_id      BLOB    PRIMARY KEY CHECK (length(origin_id) = 32),
+    pruned_through INTEGER NOT NULL CHECK (pruned_through >= 0)
+) STRICT;
 "#;
 
 fn migrate(conn: &Connection, from: i64) -> Result<()> {
@@ -104,6 +109,18 @@ fn migrate(conn: &Connection, from: i64) -> Result<()> {
                 tx.execute("UPDATE _replicord_state SET schema_version = 3", [])?;
                 tx.commit()?;
                 version = 3;
+            }
+            3 => {
+                let tx = conn.unchecked_transaction()?;
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS _replicord_gc (
+                         origin_id      BLOB    PRIMARY KEY CHECK (length(origin_id) = 32),
+                         pruned_through INTEGER NOT NULL CHECK (pruned_through >= 0)
+                     ) STRICT;
+                     UPDATE _replicord_state SET schema_version = 4 WHERE id = 0;",
+                )?;
+                tx.commit()?;
+                version = 4;
             }
             other => return Err(Error::MetadataUnsupported { found: other }),
         }
@@ -291,6 +308,7 @@ pub fn reset_replication_metadata(path: &std::path::Path) -> Result<()> {
          DELETE FROM _replicord_pending;
          DELETE FROM _replicord_conflicts;
          DELETE FROM _replicord_peers;
+         DELETE FROM _replicord_gc;
          DELETE FROM _replicord_clock;
          UPDATE _replicord_state SET lamport = 0 WHERE id = 0;",
     )?;

@@ -35,13 +35,19 @@ second in-memory replica. LWW apply uses the same rows and operation order.
 
 Quiet runs (no concurrent compilation or test load):
 
+Three consecutive quiet runs on 2026-12-08 (median in bold text, range in
+parentheses):
+
 | Path | Time | Rate |
 |---|---|---|
-| Raw SQLite insert | 0.045–0.073 s | 274k–447k rows/s |
-| Captured insert, report-only | 1.03–1.19 s | 16.8k–19.0k rows/s |
-| Incremental export | 0.031–0.055 s | 360k–646k ops/s |
-| Apply, report-only | 0.93–1.22 s | 16.4k–21.5k ops/s |
-| Apply, LWW | 1.52–1.55 s | 12.9k–13.1k ops/s |
+| Raw SQLite insert | 0.049–0.066 s | **390k** (303k–405k) rows/s |
+| Captured insert, report-only | 1.206–1.267 s | **16.4k** (15.8k–16.6k) rows/s |
+| Incremental export | 0.031–0.033 s | **622k** (606k–643k) ops/s |
+| Apply, report-only | 1.068–1.258 s | **17.7k** (15.9k–18.7k) ops/s |
+| Apply, LWW | 1.734–1.759 s | **11.4k** (11.4k–11.5k) ops/s |
+
+The LWW rate is lower than an earlier run; the winner-index lookup and the
+shared VM both contribute. Treat the median as the number to compare against.
 
 One run executed while the nightly toolchain and Miri were being installed:
 
@@ -61,11 +67,11 @@ measurements. It is not used as a baseline.
 
 ## Capture scaling with known origins
 
-| Known origins | Captured inserts/s (quiet runs) |
-|---|---|
-| 2 (self + one peer) | 16.8k–18.4k |
-| 6 | 14.1k–16.8k |
-| 21 | 11.5k–13.5k |
+| Known origins | Captured inserts/s (three quiet runs) |
+|---|---|---|
+| 1 (self only) | 16.4k–17.1k |
+| 5 | 14.9k–15.4k |
+| 20 | 10.7k–11.4k |
 
 Each captured operation writes one dependency row per origin with applied work.
 The decline is measurable; it is the main scaling limit of the current log
@@ -123,9 +129,9 @@ paged in the public API.
 
 ## Not measured
 
-- File-backed databases with `synchronous = FULL` (fsync cost).
 - Network throughput or latency for TCP, WebSocket, TLS, or a Worker relay.
-- Single-operation latency, 100k-operation catch-up, three-peer mesh time.
+- Single-operation latency, 100k-operation catch-up, and three-peer mesh time.
+- File-backed WAL mode; the file benchmark used the default journal mode.
 - Peak heap, fragmentation, retained memory after a session.
 - Serialization and deserialization in isolation.
 - Disk growth per operation and prune duration.
@@ -167,14 +173,10 @@ cover the SQLite store or the transport handshakes.
 
 Command: `cargo run --release -p replicord --example soak -- 60`.
 
-| Metric | Result |
-|---|---|
-| Random rounds | 77,892 |
-| Sessions (including final full mesh) | 14,761 |
-| Rows at the end | 5,996 |
-| Round rate | 1,298/s |
-| Peak RSS | 17,372 KiB |
-| Final convergence | Exact for all three peers |
+| Duration | Rounds | Sessions | Rows | Round rate | Peak RSS | Convergence |
+|---|---:|---:|---:|---:|---:|---|
+| 60 s | 77,892 | 14,761 | 5,996 | 1,298/s | 17,372 KiB | Exact |
+| 300 s | 273,105 | 48,064 | 6,000 | 910/s | 18,516 KiB | Exact |
 
 The soak writes, updates, and deletes random rows on three file-backed replicas,
 restarts a replica at random, and synchronizes random pairs. It proves bounded

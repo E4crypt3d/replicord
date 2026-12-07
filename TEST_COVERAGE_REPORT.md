@@ -94,5 +94,6 @@ committed. The store and transport handshakes have no fuzz target yet.
 ## Soak
 
 `examples/soak.rs` runs three file-backed replicas with random writes, sessions,
-and restarts, then asserts exact convergence. A 60-second run completed 77,892
-rounds and 14,761 sessions at 17 MiB RSS. This is not an hours-long soak.
+and restarts, then asserts exact convergence. A 300-second run completed 273,105
+rounds and 48,064 sessions at 18.5 MiB RSS with exact convergence. This is
+not an hours-long soak.

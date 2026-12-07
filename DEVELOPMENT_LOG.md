@@ -27,6 +27,8 @@ risks. No entry claims work that has no evidence.
 - CI MSRV job now runs the full workspace with all features.
 - Added an expired-certificate handshake test and crate repository metadata.
 - `ops_after` reports `HistoryPruned` for a peer below the retained prefix.
+- Metadata v4: a per-origin pruning boundary makes `HistoryPruned` exact even
+  when winner operations survive below the deleted prefix.
 - Added a regression test that a reused operation id with different content is
   ignored.
 - Added SIGKILL crash tests (uncommitted rollback, committed survival) and a
@@ -53,8 +55,10 @@ risks. No entry claims work that has no evidence.
   allocations/op, export 9.2, apply 17.0.
 - `cargo +nightly fuzz run message -- -max_total_time=60`: 1,528,923 executions,
   no crash.
-- `cargo run --release -p replicord --example soak -- 60`: 77,892 rounds, 14,761
-  sessions, 5,996 rows, 17 MiB RSS, exact convergence.
+- `cargo run --release -p replicord --example soak -- 300`: 273,105 rounds,
+  48,064 sessions, 6,000 rows, 18.5 MiB RSS, exact convergence.
+- Three quiet `perf` runs: captured 15.8k–16.6k rows/s, export 606k–643k
+  ops/s, apply 15.9k–18.7k ops/s, LWW 11.4k–11.5k ops/s.
 - `cargo run --release -p replicord --example perf_file`: 16,439 rows/s bulk,
   0.16 ms/commit per row, reopen clean.
 
