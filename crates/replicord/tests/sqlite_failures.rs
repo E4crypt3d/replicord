@@ -134,3 +134,106 @@ fn a_read_only_connection_rejects_writes_cleanly() {
         .expect("insert after re-enabling writes");
     assert_eq!(replica.local_counter().expect("counter"), 1);
 }
+
+/// Child half of `a_second_process_observes_the_write_lock`. It is inert unless
+/// the parent sets `REPLICORD_CHILD_DB`.
+#[test]
+fn child_process_writer() {
+    let Ok(path) = std::env::var("REPLICORD_CHILD_DB") else {
+        return;
+    };
+    let expect = std::env::var("REPLICORD_CHILD_EXPECT").unwrap_or_default();
+    let replica = Replica::open(
+        &path,
+        ReplicaConfig {
+            busy_timeout: Duration::from_millis(100),
+            ..ReplicaConfig::new(PeerId::from_bytes([8; 32]))
+        },
+    );
+    let result = replica.and_then(|replica| {
+        replica
+            .connection()
+            .execute("INSERT INTO items (id, payload) VALUES (99, x'00')", [])
+            .map_err(replicord::SqliteError::from)
+    });
+    match expect.as_str() {
+        "locked" => {
+            let error = result.expect_err("the child acquired a locked database");
+            assert!(
+                error.to_string().to_lowercase().contains("locked"),
+                "{error}"
+            );
+        }
+        "ok" => {
+            result.expect("child insert");
+        }
+        other => panic!("unexpected child expectation {other:?}"),
+    }
+}
+
+#[test]
+fn a_second_process_observes_the_write_lock() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("shared.db");
+    let mut replica =
+        Replica::open(&path, ReplicaConfig::new(PeerId::from_bytes([8; 32]))).expect("open");
+    replica
+        .connection()
+        .execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY, payload BLOB NOT NULL)")
+        .expect("schema");
+    replica
+        .register_table_with_policy("items", TablePolicy::report_only())
+        .expect("register");
+    replica
+        .connection()
+        .execute_batch("BEGIN IMMEDIATE")
+        .expect("lock");
+
+    let child = |expectation: &str| {
+        std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .args(["--exact", "child_process_writer", "--nocapture"])
+            .env("REPLICORD_CHILD_DB", &path)
+            .env("REPLICORD_CHILD_EXPECT", expectation)
+            .output()
+            .expect("spawn child")
+    };
+    let locked = child("locked");
+    assert!(
+        locked.status.success(),
+        "child failed: {}{}",
+        String::from_utf8_lossy(&locked.stdout),
+        String::from_utf8_lossy(&locked.stderr)
+    );
+
+    replica
+        .connection()
+        .execute_batch("ROLLBACK")
+        .expect("unlock");
+    drop(replica);
+    let written = child("ok");
+    assert!(
+        written.status.success(),
+        "child failed: {}{}",
+        String::from_utf8_lossy(&written.stdout),
+        String::from_utf8_lossy(&written.stderr)
+    );
+
+    let replica =
+        Replica::open(&path, ReplicaConfig::new(PeerId::from_bytes([8; 32]))).expect("reopen");
+    let count: i64 = replica
+        .connection()
+        .query_row("SELECT count(*) FROM items WHERE id = 99", [], |row| {
+            row.get(0)
+        })
+        .expect("count");
+    assert_eq!(count, 1);
+    let logged: i64 = replica
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM _replicord_ops WHERE origin_id = ?1",
+            [PeerId::from_bytes([8; 32]).as_bytes().as_slice()],
+            |row| row.get(0),
+        )
+        .expect("log count");
+    assert_eq!(logged, 1);
+}

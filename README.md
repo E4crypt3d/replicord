@@ -96,6 +96,7 @@ designing around the crate.
 - [Distributed design](DISTRIBUTED_SYSTEMS_DESIGN.md), [failure recovery
   matrix](FAILURE_RECOVERY_MATRIX.md), and [compatibility matrix](COMPATIBILITY_MATRIX.md).
 - [Edge case catalog](EDGE_CASE_CATALOG.md) and [test coverage](TEST_COVERAGE_REPORT.md).
+- [Snapshot onboarding design](docs/snapshot.md) (design only).
 - [Roadmap](ROADMAP.md), [development log](DEVELOPMENT_LOG.md), [production
   readiness](PRODUCTION_READINESS.md).
 - [Research and decisions](research.md), [plan](plan.md), [checklist](todo.md).

@@ -306,3 +306,36 @@ CREATE TABLE bad (id TEXT PRIMARY KEY NOT NULL COLLATE NOCASE, body TEXT);
     replica.register_table("good").expect("binary collation");
     replica.register_table("auto").expect("rowid alias");
 }
+
+#[test]
+fn a_saturated_lamport_does_not_block_local_writes() {
+    let mut replica = Replica::open_in_memory(ReplicaConfig::new(peer(14))).expect("open");
+    replica
+        .connection()
+        .execute_batch("CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)")
+        .expect("schema");
+    replica.register_table("notes").expect("register");
+    replica
+        .connection()
+        .execute(
+            "UPDATE _replicord_state SET lamport = ?1 WHERE id = 0",
+            [i64::MAX],
+        )
+        .expect("saturate");
+    replica
+        .connection()
+        .execute(
+            "INSERT INTO notes (id, body) VALUES (1, 'still writable')",
+            [],
+        )
+        .expect("a saturated clock must not block local writes");
+    let lamport: i64 = replica
+        .connection()
+        .query_row(
+            "SELECT lamport FROM _replicord_state WHERE id = 0",
+            [],
+            |row| row.get(0),
+        )
+        .expect("lamport");
+    assert_eq!(lamport, i64::MAX);
+}

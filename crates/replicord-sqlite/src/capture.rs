@@ -104,7 +104,7 @@ fn next_counter_expr() -> String {
 /// applied Lamport value, so a local write made after observing a remote
 /// operation always receives a greater timestamp than that operation.
 fn next_lamport_expr() -> &'static str {
-    "(SELECT lamport FROM _replicord_state WHERE id = 0) + 1"
+    "(SELECT MIN(lamport, 9223372036854775806) FROM _replicord_state WHERE id = 0) + 1"
 }
 
 fn row_expr(meta: &TableMeta, alias: &str) -> String {
@@ -149,7 +149,7 @@ fn emit_op(
          INSERT INTO _replicord_op_deps(origin_id, counter, dep_origin, dep_counter) \
              SELECT {peer}, {counter}, origin_id, applied FROM _replicord_clock WHERE applied > 0;\
          UPDATE _replicord_clock SET applied = applied + 1 WHERE origin_id = {peer};\
-         UPDATE _replicord_state SET lamport = lamport + 1 WHERE id = 0;",
+         UPDATE _replicord_state SET lamport = MIN(lamport, 9223372036854775806) + 1 WHERE id = 0;",
         peer = peer_expr(),
         counter = next_counter_expr(),
         lamport = next_lamport_expr(),

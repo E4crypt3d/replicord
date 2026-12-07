@@ -98,3 +98,16 @@ features), MSRV, and cargo-deny licenses/bans/sources. Known gaps:
 - No Miri, sanitizer, or fuzz job.
 - No old-peer/new-peer fixture.
 - No live transport interop test.
+
+## CI matrix
+
+| Job | Local evidence | CI |
+|---|---|---|
+| Linux stable, all features | Full suite | Ubuntu |
+| MSRV 1.89, all features | Full suite | Ubuntu |
+| Linux stable, no default features | `cargo check` against system SQLite 3.46.1 | Ubuntu |
+| Miri, core library | 19 tests on nightly | Ubuntu nightly |
+| Fuzzing | 1.53M executions in 60 s | Ubuntu nightly, 60 s |
+| Docs with `-D warnings` | `cargo doc --all-features` | Ubuntu |
+| Licenses, bans, sources, advisories | `cargo deny` pass | Ubuntu |
+| macOS, Windows | Not run locally | Build/test jobs added, unverified |

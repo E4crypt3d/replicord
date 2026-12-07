@@ -9,6 +9,8 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 |---|---|---|
 | Business write + log atomicity | Same-transaction triggers; rollback tests | Proven |
 | Crash after commit before ack | Fault-stream + file-backed test | Proven |
+| Process kill (SIGKILL) | Uncommitted rollback and committed survival tests | Proven |
+| Power loss | No rig | Not proven |
 | Idempotent apply | Duplicate and replay tests | Proven |
 | Deterministic LWW | Order-independence tests | Proven |
 | Report-only conflict visibility | Persisted records + tests | Proven |
@@ -20,17 +22,17 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 | MSRV | 1.89 all features | Proven |
 | System SQLite | 3.46.1 check | Partial (check, not full tests) |
 | Miri (core only) | Nightly 1.102, 19 lib tests | Proven for the pure-Rust core |
-| Power loss | No rig | Not proven |
 | Disk full | `max_page_count` simulation, rollback and recovery test | Partial (not a real full filesystem) |
 | Read-only connection | `query_only`, typed failure and recovery | Partial (not a read-only mount) |
-| Multi-process writers | No test | Not proven |
+| Multi-process writers | Two-process lock and write test | Partial (same replica, lock contention) |
 | Old peer ↔ new peer | No released version/fixture | Not proven |
 | Fuzzing | 60 s, 1.53M decoder inputs, no crash | Partial |
 | Long soak | 60 s, 77,892 rounds, 14,761 sessions, 17 MiB RSS | Partial |
 | Live Cloudflare Worker / WireGuard | No deployment | Not proven |
-| Windows/macOS/Android/WASM | No runner | Not proven |
+| Windows/macOS | No local runner; CI jobs added | Not proven here |
+| Android/WASM | No target or runner | Not supported |
 | Security review | Internal only | Partial |
-| Dependency advisories | `cargo-deny` licenses in CI; advisories not run locally | Partial |
+| Dependency advisories | `cargo deny check advisories bans licenses sources` | Proven as of the last run |
 
 ## Known correctness limitations
 
@@ -51,11 +53,12 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 
 These are ordered by data-safety risk:
 
-1. **Crash/power-loss evidence.** Add a process-kill harness and document what
-   SQLite guarantees; do not claim more than tested.
+1. **Power-loss evidence.** Process kill is tested; true power loss is not. Do
+   not claim more than tested.
 2. **Disk-full and lock behavior.** Add `PRAGMA max_page_count` and second
    connection tests.
 3. **Snapshot onboarding.** Without it, pruning and new peers are incompatible.
+   Design: `docs/snapshot.md`. Implementation and tests are the next phase.
 4. **Compatibility fixture.** Freeze protocol v1/metadata v3 and test an old
    transcript against the current build.
 5. **Fuzz and soak.** A dedicated `cargo-fuzz` target and an hours-long soak.

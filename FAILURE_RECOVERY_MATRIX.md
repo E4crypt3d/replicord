@@ -8,8 +8,8 @@ exact failure is not injected. `Untested` is a known gap, not a claim.
 
 | ID | Failure | Detection | State after restart | Recovery | Status |
 |---|---|---|---|---|---|
-| F-01 | Process killed before commit | SQLite journal/WAL | Business row and log rows absent | Retry the business write | Tested for transaction rollback; true kill not injected |
-| F-02 | Process killed during commit | SQLite atomic commit | Either both business and log rows or neither | Retry after open | Untested (no power-loss rig) |
+| F-01 | Process killed before commit | SQLite journal/WAL | Business row and log rows absent | Retry the business write | Tested with SIGKILL |
+| F-02 | Process killed during commit | SQLite atomic commit | Either both business and log rows or neither | Retry after open | Untested (commit window is too narrow to target) |
 | F-03 | Killed after commit, before ack | Sender sees a closed stream | Receiver has the batch; sender did not advance | Next session resends; dedupe by identity | Tested (`phase2`, fault stream) |
 | F-04 | Ack sent but lost | Sender does not receive it | Receiver applied and advanced; sender behind | Next session resends; duplicates ignored | Partial (fault injection drops sends) |
 | F-05 | Power loss during WAL checkpoint | SQLite recovery | WAL replay decides | Open database normally | Untested |

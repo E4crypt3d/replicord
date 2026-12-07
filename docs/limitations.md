@@ -42,9 +42,8 @@ requirements, which are stated in `docs/transports.md`.
    `Replica::unregister_table` removes the capture triggers, registration, and
    any parked operations for the table, but keeps its logged history. Do this
    on every replica before dropping the table, then register the replacement if
-   one exists. A peer that still has
-   the table registered will refuse to synchronize after the fingerprint
-   changes.
+   one exists. A peer that still has the table registered will refuse to
+   synchronize after the fingerprint changes.
 
 ## Supported schema shapes
 
@@ -110,7 +109,9 @@ requirements, which are stated in `docs/transports.md`.
   a deliberate `PrunePolicy`; a peer that has not reported progress blocks
   pruning. A replica that has never synchronized is not known, so it cannot
   lower the safe prefix: bootstrap new replicas before pruning, or retain enough
-  history for them.
+  history for them. A snapshot format is designed in `docs/snapshot.md` but not
+  implemented; until it is, `HistoryPruned` means the peer must be seeded before
+  the needed prefix is pruned.
 - **Transport security is the application's choice.** Plain TCP, Unix-socket,
   stdio, and any `Read + Write` carrier are built in and unauthenticated.
   Enable `tls` for mutual TLS with pinned certificates, or `websocket` for

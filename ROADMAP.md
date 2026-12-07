@@ -15,10 +15,10 @@ complete only when its tests and documentation exist.
      after-commit, and mid-session.
    - Document that true power loss is not simulated.
 3. **History onboarding.**
-   - Design a snapshot/bootstrap format so a new peer can join after pruning
-     without a full log or a database copy.
-   - Safety condition: snapshot carries a version vector and schema fingerprint;
-     applying it must not overwrite newer local rows.
+   - The format and safety conditions are designed in `docs/snapshot.md`.
+   - Implement it behind protocol-version negotiation; a snapshot into an empty
+     replica comes first, merge semantics later.
+   - No database-file copy and no fabricated operations in the log.
 4. **Compatibility fixtures.**
    - Freeze wire protocol v1 and metadata v3 fixtures.
    - Add a `replicord-compat` test binary that runs the current peer against a

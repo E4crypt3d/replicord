@@ -5,7 +5,7 @@ coverage tool (`cargo-llvm-cov`, tarpaulin) was available in this environment.
 
 ## Summary
 
-- 165 `#[test]` functions across 29 test binaries and unit-test modules.
+- 171 `#[test]` functions across 29 test binaries and unit-test modules.
 - 2 property tests with randomized seeds and delivery orders.
 - 3 proptest fuzz properties over arbitrary frame bytes and envelopes.
 - End-to-end tests over in-memory channels, loopback TCP, Unix sockets, mutual
@@ -24,6 +24,7 @@ cargo fmt --check                                 # clean
 cargo doc --workspace --no-deps --all-features    # clean
 cargo +1.89.0 test --workspace --all-features     # pass
 cargo check --workspace --no-default-features     # pass (system SQLite 3.46.1)
+cargo deny check advisories bans licenses sources # pass
 ```
 
 ## Where the tests are
@@ -37,6 +38,7 @@ cargo check --workspace --no-default-features     # pass (system SQLite 3.46.1)
 | Conflict policies | `tests/convergence.rs`, `tests/e2e.rs`, `tests/property.rs` | Report-only, LWW, custom resolvers, order independence, panicking resolver |
 | Durability and recovery | `tests/maintenance.rs`, `tests/edge_cases.rs` | Crash after commit before ack, clock/log regression, reset, pruning, restart |
 | Bounds | `tests/bounds.rs` | Frame/export/pending/peer/conflict limits, large values, batch limit |
+| Process death | `tests/crash.rs` | SIGKILL before commit, SIGKILL after commit, reopen and verify |
 | SQLite failure injection | `tests/sqlite_failures.rs` | Page-limit exhaustion rollback and recovery, write-lock timeout, `query_only` writes |
 | Wire compatibility | `tests/wire_fixture.rs` | Frozen bytes for handshake, operations, acknowledgement, done, abort |
 | TLS negative paths | `tests/tls.rs` | Untrusted certificates, wrong server name, expired certificate |
@@ -58,11 +60,12 @@ become a named regression test. No such failure is currently open.
 
 ## Explicitly not covered
 
-- True power loss, a genuinely full filesystem, a read-only mount, corrupt WAL,
+- True power loss (process kill is tested), a genuinely full filesystem, a read-only mount, corrupt WAL,
   and filesystem-level backup/copy. Disk exhaustion is simulated with
   `PRAGMA max_page_count`, and read-only with `PRAGMA query_only`.
-- Two processes writing to one database. A second connection holding a write
-  lock is tested, but not process-level contention.
+- Independent applications writing to one database as different replicas. Two
+  processes of the same replica and lock contention are tested; a read-only
+  mount is not.
 - A live Cloudflare Worker, WireGuard, SSH, or `cloudflared` tunnel.
 - Windows, macOS, x86_64, Android, or WASM.
 - Old-peer ↔ new-peer wire compatibility (no released previous version).

@@ -24,13 +24,13 @@ in `UNSAFE_CODE_AUDIT.md`.
 | S-04 | WebSocket bearer token used a non-constant-time comparison | Low (timing) | Fixed; constant-time comparison |
 | S-05 | Pending usage rescanned the table for every buffered op | Medium (quadratic CPU with a large queue) | Fixed; cached usage per transaction |
 | S-06 | WebSocket handshake read one byte at a time with no explicit header cap beyond 16 KiB | Low | Bounded at 16 KiB; socket timeout applies |
-| S-07 | A new operation can carry an extreme Lamport value and exhaust the local clock | Medium (authorized peer DoS) | Accepted; a plausibility bound would reject legitimate long histories. Recorded as R-01. |
+| S-07 | A new operation can carry an extreme Lamport value | Medium (authorized peer influence) | Mitigated: the clock saturates instead of failing local writes; ties remain deterministic, but the peer can win LWW ties. Recorded as R-01. |
 | S-08 | A peer can lie about its acknowledged prefix and influence pruning | Medium | Accepted for authenticated peers; explicit operator action required. R-02. |
 | S-09 | Public-CA TLS has no pinned replica identity | Medium | By design; documented, requires edge policy or bearer token |
 | S-10 | Non-binary primary-key collation can split row identity | Medium (silent duplicate rows) | Fixed; rejected at registration, regression test |
 | S-11 | No rate limiting for an authenticated peer | Low | Bounds limit per message; log growth is operator-controlled |
 | S-12 | No at-rest encryption | Medium | Out of scope; documented |
-| S-13 | No dependency advisory scan in this environment | Unknown | CI has `cargo-deny` licenses/bans/sources; advisories not run locally |
+| S-13 | Dependency advisories | Unknown | `cargo deny check advisories bans licenses sources` passed locally; CI runs it |
 | S-14 | No fuzz target with `cargo-fuzz` | Unknown | Fixed; 60 s run, 1.53M inputs, no crash |
 | S-15 | No evidence that expired certificates are rejected | Low | Fixed; `an_expired_server_certificate_is_rejected` |
 

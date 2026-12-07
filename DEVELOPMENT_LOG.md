@@ -27,6 +27,15 @@ risks. No entry claims work that has no evidence.
 - CI MSRV job now runs the full workspace with all features.
 - Added an expired-certificate handshake test and crate repository metadata.
 - `ops_after` reports `HistoryPruned` for a peer below the retained prefix.
+- Added SIGKILL crash tests (uncommitted rollback, committed survival) and a
+  two-process write-lock test.
+- Lamport capture saturates instead of overflowing; a maximal remote Lamport
+  no longer blocks local writes (reproduced first, then fixed).
+- Design only: `docs/snapshot.md`, with safety conditions, rejected
+  alternatives, and the tests an implementation must pass.
+- Verified `cargo deny check advisories bans licenses sources`; CI now runs
+  advisories, docs with warnings denied, system SQLite, Miri, and macOS/Windows
+  test jobs.
 - Added SQLite failure injection (page limit, write lock, `query_only`), frozen
   wire fixtures, a `cargo-fuzz` target, a 60-second three-peer soak, and a
   file-backed durability benchmark.

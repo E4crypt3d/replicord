@@ -76,17 +76,17 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 
 | ID | Scenario | Failure mechanism | Expected / invariant | Evidence | Status |
 |---|---|---|---|---|---|
-| CRS-01 | Killed before commit | Process death | Business + log rows absent | Rollback tests | Partial |
+| CRS-01 | Killed before commit | Process death | Business + log rows absent | `crash.rs` SIGKILL test | Tested |
 | CRS-02 | Killed during commit | Atomicity | Both or neither; SQLite journal | — | Gap |
-| CRS-03 | Killed after commit, before ack | Lost ack | Resend; dedupe | Crash test | Tested |
+| CRS-03 | Killed after commit, before ack | Lost ack | Resend; dedupe | `crash.rs` + fault stream | Tested |
 | CRS-04 | Power loss during WAL checkpoint | Partial WAL | SQLite recovery on open | — | Gap |
 | CRS-05 | Power loss during log update | Transaction | Whole batch rollback | — | Gap |
 | CRS-06 | Power loss after apply, before cursor | Same transaction | No cursor advance | — | Gap |
 | CRS-07 | Power loss after cursor, before commit | Same transaction | No commit | — | Gap |
-| CRS-08 | Disk full during transaction | `SQLITE_FULL` | Statement rollback; typed error | — | Gap |
-| CRS-09 | Disk full during WAL growth | `SQLITE_FULL` | Transaction fails; no partial state | — | Gap |
-| CRS-10 | Read-only filesystem | Write denied | Typed error; no corruption | — | Gap |
-| CRS-11 | Database locked by another process | `SQLITE_BUSY` | Timeout, then typed error | — | Gap |
+| CRS-08 | Disk full during transaction | `SQLITE_FULL` | Statement rollback; typed error | Page-limit test | Tested |
+| CRS-09 | Disk full during WAL growth | `SQLITE_FULL` | Transaction fails; no partial state | Page-limit test | Partial |
+| CRS-10 | Read-only filesystem | Write denied | Typed error; no corruption | `query_only` test | Partial |
+| CRS-11 | Database locked by another process | `SQLITE_BUSY` | Timeout, then typed error | `crash`/`sqlite_failures` process test | Tested |
 | CRS-12 | Restore older backup | Clock/log mismatch | `CounterRegression`; explicit recovery | `maintenance.rs` | Tested |
 | CRS-13 | Copy database while open | Torn copy | Detect or restore; not guaranteed | — | Gap |
 | CRS-14 | Corrupt WAL | Recovery failure | Open fails; restore backup | — | Gap |
@@ -313,6 +313,7 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 | X-15 | `reset_replication_metadata` did not migrate old metadata | v1 database reset failed | Migration before reset; test |
 | X-16 | `reset_replication_metadata` could modify newer metadata | Forward compatibility risk | Refuses newer versions; test |
 | X-17 | A panicking resolver unwound through apply | Cleanup relied on unwinding; no typed error | `catch_unwind`, typed error, rollback test |
+| X-18 | A Lamport value at `i64::MAX` made the next local write fail | A remote operation could permanently block local writes | Capture and the counter update saturate; regression test |
 
 ## How this catalog is used
 
