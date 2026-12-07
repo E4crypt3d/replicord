@@ -250,3 +250,42 @@ fn conflicts_are_paged_without_hiding_entries() {
     assert!(second[0].id > first[1].id);
     assert_eq!(a.conflicts().expect("all again").len(), 3);
 }
+
+#[test]
+fn the_export_limit_is_global_across_origins() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let mut a = reopen(&directory.path().join("a.db"), 12, 0);
+    let mut b = reopen(&directory.path().join("b.db"), 13, 0);
+    insert_blobs(&b, 2, 16);
+
+    // Give B operations from a second origin so one export spans two origins.
+    let origin = PeerId::from_bytes([14; 32]);
+    for (counter, id) in [(1u64, 10i64), (2, 11)] {
+        let mut deps = VersionVector::new();
+        if counter > 1 {
+            deps.observe(origin, counter - 1);
+        }
+        let op = Op {
+            id: OpId::new(origin, counter),
+            deps,
+            lamport: counter,
+            table: "blobs".into(),
+            pk: vec![SqlValue::Integer(id)],
+            change: Change::Insert {
+                row: vec![SqlValue::Integer(id), SqlValue::Blob(vec![9u8; 16])],
+            },
+        };
+        b.apply_ops(&[op]).expect("seed second origin");
+    }
+    let config = SyncConfig {
+        max_ops_per_batch: 1,
+        ..SyncConfig::default()
+    };
+    let report = sync_pair_with(&mut a, &mut b, config).expect("sync");
+    assert!(
+        report.batches_sent >= 4,
+        "one operation per batch expected, got {report:?}"
+    );
+    assert_eq!(count(&a), 4);
+    assert_eq!(count(&b), 4);
+}
