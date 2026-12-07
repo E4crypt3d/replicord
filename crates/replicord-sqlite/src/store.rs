@@ -714,6 +714,21 @@ impl Replica {
             if threshold == 0 {
                 continue;
             }
+            let deleted: Option<i64> = tx
+                .conn
+                .query_row(
+                    "SELECT MAX(counter) FROM _replicord_ops
+                     WHERE origin_id = ?1 AND counter <= ?2
+                       AND NOT EXISTS (
+                           SELECT 1 FROM temp._replicord_keep k
+                           WHERE k.origin_id = _replicord_ops.origin_id
+                             AND k.counter = _replicord_ops.counter
+                       )",
+                    rusqlite::params![origin.as_bytes().as_slice(), counter_to_i64(threshold)?],
+                    |row| row.get::<_, Option<i64>>(0),
+                )
+                .optional()?
+                .flatten();
             tx.conn.execute(
                 "DELETE FROM _replicord_ops
                  WHERE origin_id = ?1 AND counter <= ?2
@@ -724,6 +739,14 @@ impl Replica {
                    )",
                 rusqlite::params![origin.as_bytes().as_slice(), counter_to_i64(threshold)?],
             )?;
+            if let Some(deleted) = deleted {
+                tx.conn.execute(
+                    "INSERT INTO _replicord_gc(origin_id, pruned_through) VALUES (?1, ?2)
+                     ON CONFLICT(origin_id) DO UPDATE
+                     SET pruned_through = MAX(pruned_through, excluded.pruned_through)",
+                    rusqlite::params![origin.as_bytes().as_slice(), deleted],
+                )?;
+            }
         }
 
         tx.conn.execute(
@@ -737,26 +760,6 @@ impl Replica {
         )?;
         tx.conn
             .execute_batch("DROP TABLE IF EXISTS temp._replicord_keep")?;
-
-        // A peer that needs a deleted prefix must not be sent a suffix that
-        // can never apply. Record the conservative delete boundary; retained
-        // winner operations below it do not make the prefix complete.
-        for (origin, applied) in clock.iter() {
-            let mut safe = *applied;
-            for (_, progress) in &peers {
-                safe = safe.min(progress.get(origin));
-            }
-            let threshold = safe.min(applied.saturating_sub(retain));
-            if threshold == 0 {
-                continue;
-            }
-            tx.conn.execute(
-                "INSERT INTO _replicord_gc(origin_id, pruned_through) VALUES (?1, ?2)
-                 ON CONFLICT(origin_id) DO UPDATE
-                 SET pruned_through = MAX(pruned_through, excluded.pruned_through)",
-                rusqlite::params![origin.as_bytes().as_slice(), counter_to_i64(threshold)?],
-            )?;
-        }
 
         let after: i64 = tx
             .conn

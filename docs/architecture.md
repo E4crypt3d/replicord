@@ -101,6 +101,7 @@ dependency) ends the phase without looping, and is reported as `stalled`.
 | `_replicord_conflicts` | Persisted reasons for operations that were not applied. |
 | `_replicord_tables` | Registered tables: replicated columns, primary key, shape fingerprint. |
 | `_replicord_peers` | Last acknowledged version vector reported by each peer. |
+| `_replicord_gc` | Per-origin highest counter removed by pruning, so a peer behind it gets `HistoryPruned`. |
 
 The metadata schema version is checked on open. A database written by a newer
 build is rejected; migrations are forward-only and transactional.
