@@ -25,6 +25,7 @@ risks. No entry claims work that has no evidence.
 - Rejected non-BINARY primary-key collations at registration (identity safety).
 - `cargo +nightly miri test -p replicord-core --lib`: 19 tests passed.
 - CI MSRV job now runs the full workspace with all features.
+- Added an expired-certificate handshake test and crate repository metadata.
 - Added SQLite failure injection (page limit, write lock, `query_only`), frozen
   wire fixtures, a `cargo-fuzz` target, a 60-second three-peer soak, and a
   file-backed durability benchmark.

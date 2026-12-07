@@ -31,7 +31,8 @@ in `UNSAFE_CODE_AUDIT.md`.
 | S-11 | No rate limiting for an authenticated peer | Low | Bounds limit per message; log growth is operator-controlled |
 | S-12 | No at-rest encryption | Medium | Out of scope; documented |
 | S-13 | No dependency advisory scan in this environment | Unknown | CI has `cargo-deny` licenses/bans/sources; advisories not run locally |
-| S-14 | No fuzz target with `cargo-fuzz` | Unknown | Proptest corpus covers decode; dedicated fuzz target planned |
+| S-14 | No fuzz target with `cargo-fuzz` | Unknown | Fixed; 60 s run, 1.53M inputs, no crash |
+| S-15 | No evidence that expired certificates are rejected | Low | Fixed; `an_expired_server_certificate_is_rejected` |
 
 ## Verified controls
 

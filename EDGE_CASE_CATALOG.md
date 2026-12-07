@@ -222,7 +222,7 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 | SEC-12 | Unauthorized operation injection | No credentials | TLS/WS auth rejects | TLS/WS tests | Tested |
 | SEC-13 | Forged peer identity | Claimed id | Must match TLS cert | `the_protocol_identity...` | Tested |
 | SEC-14 | Invalid signatures | TLS | Handshake failure | TLS tests; decoder fuzzed 1.5M inputs | Tested |
-| SEC-15 | Expired credentials | Cert validity | webpki rejects at handshake | Not injected | Gap |
+| SEC-15 | Expired credentials | Cert validity | webpki rejects at handshake | `an_expired_server_certificate_is_rejected` | Tested |
 | SEC-16 | Downgrade attack | Older protocol | Exact version match; no downgrade | `future_protocol...` | Tested |
 | SEC-17 | Protocol-version confusion | Wrong envelope | Typed error | Protocol tests | Tested |
 | SEC-18 | Resource exhaustion | Many ops/frames | Bounds and session limits | Bounds tests | Partial |

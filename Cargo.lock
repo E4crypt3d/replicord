@@ -646,6 +646,7 @@ name = "replicord"
 version = "0.1.0"
 dependencies = [
  "proptest",
+ "rcgen",
  "replicord-core",
  "replicord-sqlite",
  "replicord-testing",

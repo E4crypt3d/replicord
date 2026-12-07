@@ -168,3 +168,40 @@ fn the_protocol_identity_must_match_the_certificate() {
     };
     assert!(mismatch, "responder outcome: {:?}", outcome.1);
 }
+
+#[test]
+fn an_expired_server_certificate_is_rejected() {
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).expect("key");
+    let mut params =
+        rcgen::CertificateParams::new(vec!["expired.replicord.test".to_owned()]).expect("params");
+    params.not_before = rcgen::date_time_ymd(2020, 1, 1);
+    params.not_after = rcgen::date_time_ymd(2021, 1, 1);
+    let certificate = params.self_signed(&key).expect("certificate");
+    let expired = TlsCredentials::from_der(certificate.der().to_vec(), key.serialize_der())
+        .expect("expired credentials");
+    let client = TlsCredentials::generate("client.replicord.test").expect("client");
+
+    let server_config = TlsConfig::new(
+        expired.clone(),
+        vec![client.certificate().clone()],
+        "expired.replicord.test",
+    );
+    let client_config = TlsConfig::new(
+        client.clone(),
+        vec![expired.certificate().clone()],
+        "expired.replicord.test",
+    );
+
+    let listener = listen("127.0.0.1:0", &server_config).expect("listen");
+    let address = listener.local_addr().expect("addr");
+    let (accepted, connected) = std::thread::scope(|scope| {
+        let server = scope.spawn(|| listener.accept().map(|_| ()));
+        let client = connect(address, &client_config).map(|_| ());
+        (server.join().expect("server"), client)
+    });
+    assert!(connected.is_err(), "client accepted an expired certificate");
+    assert!(
+        accepted.is_err(),
+        "server completed a session with an expired certificate"
+    );
+}

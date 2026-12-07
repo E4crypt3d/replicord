@@ -5,7 +5,7 @@ coverage tool (`cargo-llvm-cov`, tarpaulin) was available in this environment.
 
 ## Summary
 
-- 163 `#[test]` functions across 29 test binaries and unit-test modules.
+- 164 `#[test]` functions across 29 test binaries and unit-test modules.
 - 2 property tests with randomized seeds and delivery orders.
 - 3 proptest fuzz properties over arbitrary frame bytes and envelopes.
 - End-to-end tests over in-memory channels, loopback TCP, Unix sockets, mutual
@@ -39,6 +39,7 @@ cargo check --workspace --no-default-features     # pass (system SQLite 3.46.1)
 | Bounds | `tests/bounds.rs` | Frame/export/pending/peer/conflict limits, large values, batch limit |
 | SQLite failure injection | `tests/sqlite_failures.rs` | Page-limit exhaustion rollback and recovery, write-lock timeout, `query_only` writes |
 | Wire compatibility | `tests/wire_fixture.rs` | Frozen bytes for handshake, operations, acknowledgement, done, abort |
+| TLS negative paths | `tests/tls.rs` | Untrusted certificates, wrong server name, expired certificate |
 | End-to-end | `tests/e2e.rs`, `tests/two_people.rs`, `tests/stress.rs`, `tests/net.rs`, `tests/websocket.rs`, `tests/tls*.rs` | Three peers, two people offline/restart, four-peer mesh, real sockets, TLS, WebSocket |
 | API contract | `tests/api_contract.rs` | `Send`/`Sync`, error composition, `Debug`/`Clone` |
 
