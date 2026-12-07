@@ -261,3 +261,37 @@ fn exporting_below_the_retained_prefix_is_a_typed_error() {
         .ops_after(&caught_up, 100, usize::MAX)
         .expect("the retained suffix is available");
 }
+
+#[test]
+fn a_session_with_a_peer_behind_the_pruned_prefix_aborts_both_sides() {
+    let (mut a, mut b) = (
+        replica(peer(31), TablePolicy::report_only()),
+        replica(peer(32), TablePolicy::report_only()),
+    );
+    for id in 0..20i64 {
+        a.connection()
+            .execute("INSERT INTO notes (id, body) VALUES (?1, 'body')", [id])
+            .expect("insert");
+    }
+    sync_pair(&mut a, &mut b).expect("initial sync");
+    a.prune_history(&PrunePolicy {
+        min_retained_per_origin: 5,
+    })
+    .expect("prune");
+
+    let mut fresh = replica(peer(33), TablePolicy::report_only());
+    let outcome = sync_pair(&mut a, &mut fresh);
+    let error = outcome.expect_err("the fresh peer needs the pruned prefix");
+    let message = error.to_string();
+    assert!(
+        message.to_lowercase().contains("history") || message.to_lowercase().contains("pruned"),
+        "{message}"
+    );
+    assert_eq!(
+        fresh
+            .connection()
+            .query_row("SELECT count(*) FROM notes", [], |row| row.get::<_, i64>(0))
+            .expect("count"),
+        0
+    );
+}

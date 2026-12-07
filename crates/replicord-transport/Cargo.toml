@@ -19,7 +19,7 @@ tls-public = ["tls", "dep:rustls-native-certs"]
 [dependencies]
 replicord-core.workspace = true
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"], optional = true }
-rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"], optional = true }
+rcgen = { workspace = true, optional = true }
 sha2 = { version = "0.10.9", optional = true }
 rustls-native-certs = { version = "0.8.5", optional = true }
 sha1 = { version = "0.10.6", optional = true }

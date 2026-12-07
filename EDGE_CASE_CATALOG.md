@@ -187,7 +187,7 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 |---|---|---|---|---|---|
 | GC-01 | Peer misses an ack | Lost ack | Progress stays behind; prune blocked | `pruning_waits...` | Tested |
 | GC-02 | Peer never reconnects | Permanent absence | Prune blocked until operator action | — | Gap |
-| GC-03 | Peer reconnects after prune | Missing prefix | Typed `HistoryPruned`; seed/restore required | `exporting_below_the_retained_prefix...` | Tested (fixed) |
+| GC-03 | Peer reconnects after prune | Missing prefix | Typed `HistoryPruned`; seed/restore required | `exporting_below_the_retained_prefix...`, session abort test | Tested (fixed) |
 | GC-04 | All known peers ack, forgotten peer returns | Unknown progress | Cannot be detected | Docs | Gap |
 | GC-05 | New peer needs historical state | No snapshot | Requires retained history/seed | Docs | Gap |
 | GC-06 | Peer restores older backup | Regression | `CounterRegression` + reset path | Tested | Tested |

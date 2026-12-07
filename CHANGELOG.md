@@ -73,6 +73,8 @@ First implementation of the replication engine.
 - Crash tests SIGKILL a child process before and after commit and verify SQLite
   recovery and log consistency on reopen. These are process-kill tests, not
   power-loss tests.
+- A session whose peer needs a pruned prefix aborts both sides with
+  `HistoryPruned` instead of leaving the peer waiting.
 - Metadata v4 records the per-origin pruning boundary, so `ops_after` rejects a
   peer that needs a deleted prefix even when old LWW winner operations were
   retained. Migration from v1/v2/v3 is automatic.
