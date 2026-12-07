@@ -73,6 +73,8 @@ cargo test --workspace
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo run --release -p replicord --example perf
+cargo run -p replicord --example tcp_two_peers
+cargo run -p replicord --all-features --example websocket_two_peers
 ```
 
 MSRV is 1.89. SQLite is bundled by default; depend on `replicord-sqlite` with

@@ -29,3 +29,7 @@ proptest.workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
+
+[[example]]
+name = "websocket_two_peers"
+required-features = ["websocket"]

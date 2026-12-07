@@ -427,3 +427,30 @@ fn lamport_survives_reopen_and_resets_with_metadata() {
     assert_eq!(ops.len(), 1);
     assert_eq!(ops[0].lamport, 1);
 }
+
+#[test]
+fn a_duplicate_with_a_huge_lamport_cannot_move_the_local_clock() {
+    let a = replica(peer(13), TablePolicy::report_only());
+    insert_note(&a, 1, "local");
+    let mut ops = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
+    ops[0].lamport = 9_000_000_000_000_000_000;
+    let report = a.apply_ops(&ops).expect("duplicate accepted");
+    assert_eq!(report.duplicates, 1);
+    assert_eq!(report.applied, 0);
+
+    insert_note(&a, 2, "still writable");
+    let ops = a
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
+    let local = ops
+        .iter()
+        .find(|op| op.id.counter == 2)
+        .expect("second local op");
+    assert!(
+        local.lamport < 1_000_000,
+        "duplicate moved the Lamport clock to {}",
+        local.lamport
+    );
+}

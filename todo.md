@@ -133,7 +133,7 @@ warnings` and `cargo doc --no-deps` are clean. Not released.
 
 - [x] README with status, guarantees, quick start, and limits.
 - [x] `docs/architecture.md`, `protocol.md`, `conflicts.md`, `security.md`, `transports.md`, `recovery.md`, `limitations.md`, `performance.md`.
-- [x] Three runnable examples: two peers, offline reconnection, custom conflict resolution.
+- [x] Runnable examples: two peers, offline reconnection, custom conflict resolution, TCP, WebSocket, query plans, and performance.
 - [x] CI: fmt, clippy (all features), tests (default and all features), MSRV check, license check.
 - [x] CHANGELOG with scope and upgrade notes.
 - [x] `cargo doc --no-deps` clean; `missing_docs` warning enabled and satisfied across the workspace.

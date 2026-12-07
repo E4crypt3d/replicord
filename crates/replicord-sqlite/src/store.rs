@@ -755,10 +755,16 @@ impl Replica {
         let mut clock = read_clock(tx.conn)?;
         let mut report = ApplyReport::default();
         let mut pending = pending_usage(tx.conn)?;
-        let mut max_lamport = ops.iter().map(|op| op.lamport).max().unwrap_or(0);
+        let mut max_lamport = 0u64;
 
         for op in ops {
-            self.consider(tx.conn, op, &mut clock, &mut report, &mut pending)?;
+            max_lamport = max_lamport.max(self.consider(
+                tx.conn,
+                op,
+                &mut clock,
+                &mut report,
+                &mut pending,
+            )?);
         }
         max_lamport =
             max_lamport.max(self.drain_pending(tx.conn, &mut clock, &mut report, &mut pending)?);
@@ -779,7 +785,7 @@ impl Replica {
         clock: &mut VersionVector,
         report: &mut ApplyReport,
         pending_usage: &mut PendingUsage,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         op.validate().map_err(|error| Error::InvalidOperation {
             op: op.id.to_string(),
             table: op.table.clone(),
@@ -797,7 +803,7 @@ impl Replica {
         }
         if op.id.counter <= held {
             report.duplicates += 1;
-            return Ok(());
+            return Ok(0);
         }
         if !deps_satisfied(&op.deps, clock) {
             if pending_contains(conn, op.id)? {
@@ -822,7 +828,7 @@ impl Replica {
                 pending_usage.bytes = projected;
                 report.buffered += 1;
             }
-            return Ok(());
+            return Ok(0);
         }
         self.apply_ready(conn, op, clock, report)
     }
@@ -833,7 +839,7 @@ impl Replica {
         op: &Op,
         clock: &mut VersionVector,
         report: &mut ApplyReport,
-    ) -> Result<()> {
+    ) -> Result<u64> {
         let expected = clock.get(&op.id.origin) + 1;
         if op.id.counter != expected {
             return Err(Error::InvalidOperation {
@@ -868,7 +874,7 @@ impl Replica {
 
         clock.observe(op.id.origin, op.id.counter);
         report.applied += 1;
-        Ok(())
+        Ok(op.lamport)
     }
 
     fn write_change(&self, conn: &Connection, op: &Op, meta: &TableMeta) -> Result<Outcome> {
@@ -1152,8 +1158,7 @@ impl Replica {
             let mut progressed = false;
             for (op, encoded_len) in pending {
                 if deps_satisfied(&op.deps, clock) {
-                    highest = highest.max(op.lamport);
-                    self.apply_ready(conn, &op, clock, report)?;
+                    highest = highest.max(self.apply_ready(conn, &op, clock, report)?);
                     delete_pending(conn, op.id)?;
                     pending_usage.ops = pending_usage.ops.saturating_sub(1);
                     pending_usage.bytes = pending_usage.bytes.saturating_sub(encoded_len);
