@@ -57,7 +57,25 @@ synchronized is not in `_replicord_peers`, so it does not lower the safe prefix:
 if every known peer is caught up, pruning can discard operations that a new
 replica would need to build the current state. Bootstrap new replicas before
 pruning, keep a retention window large enough for expected onboarding, or seed a
-new replica from a backup of an existing one.
+new replica from a consistent copy as described below.
+
+## Seeding a new replica from a copy
+
+This is a manual bootstrap, not ordinary synchronization. It is the only
+supported way to start from a database copy.
+
+1. Quiesce writes to the source, or take a point-in-time copy with SQLite's
+   backup API or `VACUUM INTO`. Do not copy a database file that another
+   connection is writing.
+2. Open the copy with the source identity, call `replica.rekey(new_identity)`,
+   and close it. `rekey` keeps the copied history and gives new writes a fresh
+   origin counter.
+3. Open the copy with the new identity, then synchronize normally. The new
+   replica can serve the copied history and receives later writes.
+
+`rekey` does not merge identities or invent history. Two replicas must never
+share an identity; a cloned identity makes counters and acknowledgements
+ambiguous.
 
 ## Pruning history
 

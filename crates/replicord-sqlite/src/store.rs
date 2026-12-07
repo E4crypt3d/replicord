@@ -193,6 +193,32 @@ impl Replica {
         self.peer_id
     }
 
+    /// Give a copied database a new replica identity.
+    ///
+    /// This is for manual seeding: take a consistent copy of a stopped
+    /// database, open the copy, call `rekey` with an unused identity, and use
+    /// it as a new replica. The copied history remains valid and can be served;
+    /// new writes use the new origin with a fresh counter. It is not a
+    /// synchronization mechanism and must not be called on a database that
+    /// another connection is writing.
+    pub fn rekey(&mut self, peer_id: PeerId) -> Result<()> {
+        if peer_id == self.peer_id {
+            return Ok(());
+        }
+        let tx = ImmediateTx::begin(&self.conn)?;
+        tx.conn.execute(
+            "UPDATE _replicord_state SET peer_id = ?1 WHERE id = 0",
+            [peer_id.as_bytes().as_slice()],
+        )?;
+        tx.conn.execute(
+            "INSERT OR IGNORE INTO _replicord_clock(origin_id, applied) VALUES (?1, 0)",
+            [peer_id.as_bytes().as_slice()],
+        )?;
+        tx.commit()?;
+        self.peer_id = peer_id;
+        Ok(())
+    }
+
     /// Fingerprint of registered table shapes and policies.
     pub fn schema_fingerprint(&self) -> [u8; 32] {
         self.fingerprint

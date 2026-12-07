@@ -27,6 +27,7 @@ risks. No entry claims work that has no evidence.
 - CI MSRV job now runs the full workspace with all features.
 - Added an expired-certificate handshake test and crate repository metadata.
 - `ops_after` reports `HistoryPruned` for a peer below the retained prefix.
+- Added `Replica::rekey` and a manual seed test: copy, rekey, write, and sync.
 - Added an end-to-end session test for a peer behind the pruned prefix.
 - Metadata v4: a per-origin pruning boundary makes `HistoryPruned` exact even
   when winner operations survive below the deleted prefix.

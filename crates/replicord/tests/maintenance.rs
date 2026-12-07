@@ -21,6 +21,15 @@ fn replica(id: PeerId, policy: TablePolicy) -> Replica {
     replica
 }
 
+fn replica_at(path: &std::path::Path, id: PeerId) -> Replica {
+    let mut replica = Replica::open(path, ReplicaConfig::new(id)).expect("open");
+    replica.connection().execute_batch(SCHEMA).expect("schema");
+    replica
+        .register_table_with_policy("notes", TablePolicy::report_only())
+        .expect("register");
+    replica
+}
+
 fn body(replica: &Replica, id: i64) -> String {
     replica
         .connection()
@@ -274,10 +283,11 @@ fn a_session_with_a_peer_behind_the_pruned_prefix_aborts_both_sides() {
             .expect("insert");
     }
     sync_pair(&mut a, &mut b).expect("initial sync");
-    a.prune_history(&PrunePolicy {
-        min_retained_per_origin: 5,
-    })
-    .expect("prune");
+    let _ = a
+        .prune_history(&PrunePolicy {
+            min_retained_per_origin: 5,
+        })
+        .expect("prune");
 
     let mut fresh = replica(peer(33), TablePolicy::report_only());
     let outcome = sync_pair(&mut a, &mut fresh);
@@ -294,4 +304,45 @@ fn a_session_with_a_peer_behind_the_pruned_prefix_aborts_both_sides() {
             .expect("count"),
         0
     );
+}
+
+#[test]
+fn a_consistent_copy_can_be_rekeyed_as_a_new_replica() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let original = directory.path().join("original.db");
+    let copy = directory.path().join("copy.db");
+    {
+        let replica = replica_at(&original, peer(41));
+        for id in 0..2i64 {
+            replica
+                .connection()
+                .execute("INSERT INTO notes (id, body) VALUES (?1, 'body')", [id])
+                .expect("insert");
+        }
+    }
+    std::fs::copy(&original, &copy).expect("copy");
+    {
+        let mut clone = Replica::open(&copy, ReplicaConfig::new(peer(41))).expect("open copy");
+        assert_eq!(clone.local_counter().expect("counter"), 2);
+        clone.rekey(peer(42)).expect("rekey");
+        assert_eq!(clone.peer_id(), peer(42));
+        assert_eq!(clone.local_counter().expect("counter"), 0);
+        clone
+            .connection()
+            .execute("INSERT INTO notes (id, body) VALUES (3, 'from clone')", [])
+            .expect("insert");
+    }
+
+    let mut source = Replica::open(&original, ReplicaConfig::new(peer(41))).expect("source");
+    let mut clone = Replica::open(&copy, ReplicaConfig::new(peer(42))).expect("clone");
+    sync_pair(&mut source, &mut clone).expect("sync");
+    for replica in [&source, &clone] {
+        assert_eq!(
+            replica
+                .connection()
+                .query_row("SELECT count(*) FROM notes", [], |row| row.get::<_, i64>(0))
+                .expect("count"),
+            3
+        );
+    }
 }

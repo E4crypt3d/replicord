@@ -111,7 +111,9 @@ requirements, which are stated in `docs/transports.md`.
   lower the safe prefix: bootstrap new replicas before pruning, or retain enough
   history for them. A snapshot format is designed in `docs/snapshot.md` but not
   implemented; until it is, `HistoryPruned` means the peer must be seeded before
-  the needed prefix is pruned.
+  the needed prefix is pruned. A manual seed from a consistent copy uses
+  `Replica::rekey` (see `docs/recovery.md`); it is not part of ordinary sync and
+  the copy must not be taken from a live writer.
 - **Transport security is the application's choice.** Plain TCP, Unix-socket,
   stdio, and any `Read + Write` carrier are built in and unauthenticated.
   Enable `tls` for mutual TLS with pinned certificates, or `websocket` for
