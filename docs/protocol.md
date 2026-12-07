@@ -62,7 +62,7 @@ initiator                                  responder
 
 ## Validation order
 
-1. Frame size, magic, wire version.
+1. Frame size, magic, wire version, and no trailing bytes after the envelope.
 2. Message structure: operation count, operation fields, identifier lengths,
    value sizes, counters and Lamport values within signed 64-bit range,
    dependency entries bounded, summary entries bounded.
@@ -95,5 +95,8 @@ No transaction starts before steps 1–3 pass.
 | Dependency entries per operation | 4,096 |
 | Summary origins | 4,096 |
 | Parked operations | 100,000 |
+| Parked bytes | 64 MiB |
+| Remembered peers | 4,096 |
+| Conflicts per page | 1,000 |
 | Identifier length | 128 bytes |
 | Single value size | 8 MiB |

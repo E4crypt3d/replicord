@@ -262,6 +262,9 @@ fn a_newer_metadata_version_is_rejected_instead_of_modified() {
     }
     let error = Replica::open(&path, ReplicaConfig::new(id)).expect_err("rejected");
     assert!(error.to_string().contains("newer"), "{error}");
+    let reset = replicord::reset_replication_metadata(&path)
+        .expect_err("reset must not modify a newer metadata version");
+    assert!(reset.to_string().contains("newer"), "{reset}");
 }
 
 #[test]

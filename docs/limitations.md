@@ -30,11 +30,20 @@ requirements, which are stated in `docs/transports.md`.
 4. **TEXT values must be valid UTF-8.** SQLite's C API can store arbitrary bytes
    in a TEXT column; such a write fails at capture with a typed error rather
    than being replicated with a different storage class.
-5. **Schema changes require re-registration.** Registering a table stores a
+5. **Replicord owns triggers named `_replicord_cap_*`.** Registering a table
+   replaces those triggers. Do not create application triggers with that
+   prefix on a replicated table.
+6. **Schema changes require re-registration.** Registering a table stores a
    shape fingerprint. Opening a database whose registered tables changed fails
    with a typed `SchemaDrift` error; alter the schema through a deliberate
    migration and register again. Peers with different replicated schemas
    refuse to synchronize.
+7. **Dropping or renaming a replicated table requires unregistering it first.**
+   `Replica::unregister_table` removes the capture triggers and registration
+   but keeps existing operations. Do this on every replica before dropping the
+   table, then register the replacement if one exists. A peer that still has
+   the table registered will refuse to synchronize after the fingerprint
+   changes.
 
 ## Supported schema shapes
 

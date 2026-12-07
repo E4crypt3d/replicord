@@ -160,7 +160,12 @@ impl Message {
         let body = frame
             .get(6..)
             .ok_or_else(|| Error::InvalidFrame("frame shorter than envelope".into()))?;
-        let message: Message = postcard::from_bytes(body)?;
+        let (message, trailing) = postcard::take_from_bytes::<Message>(body)?;
+        if !trailing.is_empty() {
+            return Err(Error::InvalidFrame(
+                "trailing bytes after the message envelope".into(),
+            ));
+        }
         message.validate()?;
         Ok(message)
     }
@@ -299,5 +304,15 @@ mod tests {
     fn truncated_frame_is_rejected() {
         let frame = Message::Done.encode().expect("encode");
         assert!(Message::decode(&frame[..frame.len() - 1], 1024).is_err());
+    }
+
+    #[test]
+    fn trailing_bytes_after_a_message_are_rejected() {
+        let mut frame = Message::Done.encode().expect("encode");
+        frame.push(0xff);
+        assert!(matches!(
+            Message::decode(&frame, 1024),
+            Err(Error::InvalidFrame(message)) if message.contains("trailing")
+        ));
     }
 }

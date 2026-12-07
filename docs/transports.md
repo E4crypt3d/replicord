@@ -111,7 +111,7 @@ let mut stream =
 
 A Worker can terminate the client's WebSocket and open a TCP connection to a
 Replicord listener with `cloudflare:sockets`. The repository contains a complete
-example in `examples/cloudflare-worker/` (`worker.js`, `wrangler.toml`). It
+example in `crates/replicord/examples/cloudflare-worker/` (`worker.js`, `wrangler.toml`). It
 forwards bytes unchanged, checks an optional bearer token, applies backpressure
 with `bufferedAmount`, and closes both sides when either ends.
 

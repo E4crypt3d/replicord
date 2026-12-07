@@ -311,6 +311,34 @@ impl Replica {
         Ok(inspected)
     }
 
+    /// Stop replicating a table without deleting its data or history.
+    ///
+    /// Capture triggers are removed and the registration is forgotten, so the
+    /// table can be dropped or renamed without breaking the next open. Existing
+    /// operations for the table remain in the log; peers that still replicate
+    /// it will refuse to synchronize because the schema fingerprint changed.
+    /// Call this on every replica before dropping the table.
+    pub fn unregister_table(&mut self, table: &str) -> Result<bool> {
+        let tx = ImmediateTx::begin(&self.conn)?;
+        capture::drop_capture_triggers(tx.conn, table)?;
+        let deleted = tx.conn.execute(
+            "DELETE FROM _replicord_tables WHERE table_name = ?1",
+            [table],
+        )?;
+        tx.commit()?;
+
+        self.tables.remove(table);
+        self.sql.remove(table);
+        schema::ensure_winner_index(
+            &self.conn,
+            self.tables
+                .values()
+                .any(|meta| policy_is_resolved(&meta.policy)),
+        )?;
+        self.fingerprint = schema::global_fingerprint(&self.tables)?;
+        Ok(deleted > 0)
+    }
+
     /// Register a named resolver used by `ConflictPolicy::Custom`.
     ///
     /// Resolvers must be deterministic. The registry is not persisted; it must

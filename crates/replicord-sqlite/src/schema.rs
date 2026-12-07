@@ -268,11 +268,20 @@ pub fn reset_replication_metadata(path: &std::path::Path) -> Result<()> {
     if !metadata_exists(&conn)? {
         return Ok(());
     }
-    let stored_peer: Vec<u8> = conn.query_row(
-        "SELECT peer_id FROM _replicord_state WHERE id = 0",
+    let (stored_peer, version): (Vec<u8>, i64) = conn.query_row(
+        "SELECT peer_id, schema_version FROM _replicord_state WHERE id = 0",
         [],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
+    if version > METADATA_SCHEMA_VERSION {
+        return Err(Error::MetadataTooNew {
+            found: version,
+            supported: METADATA_SCHEMA_VERSION,
+        });
+    }
+    if version < METADATA_SCHEMA_VERSION {
+        migrate(&conn, version)?;
+    }
     let peer = decode_peer_id(&stored_peer)?;
 
     let tx = conn.unchecked_transaction()?;

@@ -163,7 +163,7 @@ fn create_trigger(conn: &Connection, name: &str, ddl: &str) -> Result<()> {
     Ok(())
 }
 
-fn drop_capture_triggers(conn: &Connection, table: &str) -> Result<()> {
+pub(crate) fn drop_capture_triggers(conn: &Connection, table: &str) -> Result<()> {
     let mut statement = conn.prepare(
         "SELECT name FROM sqlite_master \
          WHERE type = 'trigger' AND tbl_name = ?1 AND name LIKE '\\_replicord\\_cap\\_%' ESCAPE '\\'",

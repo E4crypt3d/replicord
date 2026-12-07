@@ -57,5 +57,11 @@ First implementation of the replication engine.
 - Bounds on remembered peer progress (`max_known_peers`) and paged conflict
   reads (`conflicts_page`) so neither table can be loaded or grown without a
   ceiling.
+- Decoding rejects trailing bytes after a valid message envelope instead of
+  silently ignoring them.
+- `Replica::unregister_table` removes capture triggers and registration before
+  a table is dropped or renamed, without deleting its history.
+- Capture tests for quoted/Unicode identifiers, primary-key moves, no-op
+  writes, boundary values, and invalid UTF-8 rollback.
 - Documentation: architecture, protocol, conflicts, security, transports,
   recovery, limitations, measured performance.

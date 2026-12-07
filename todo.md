@@ -66,8 +66,9 @@ warnings` and `cargo doc --no-deps` are clean. Not released.
 - [x] Crash-after-commit-before-ACK recovery test.
 - [x] Pending buffer survives restart; metadata newer-version rejection; identity pinning; schema drift on open.
 - [x] Storage classes (NULL/INTEGER/REAL/TEXT/BLOB), WITHOUT ROWID, composite PK, generated columns, multi-row statements tested.
+- [x] Quoted/Unicode identifiers, PK moves, no-op writes, boundary values, invalid UTF-8 rollback, and table unregistration tested.
 - [x] Hostile-frame fuzzing with proptest (no panics).
-- [x] Capture ~18.6k rows/s, export ~617k ops/s, apply ~19.5k ops/s; method and hardware recorded in `docs/performance.md`.
+- [x] Capture ~16.8k rows/s, export ~633k ops/s, apply ~16.4k ops/s; method and hardware recorded in `docs/performance.md`.
 - [x] `INSERT OR REPLACE` support behind `recursive_triggers`, with a test.
 - [x] Limitations and architecture documented.
 
