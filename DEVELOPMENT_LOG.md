@@ -25,6 +25,9 @@ risks. No entry claims work that has no evidence.
 - Rejected non-BINARY primary-key collations at registration (identity safety).
 - `cargo +nightly miri test -p replicord-core --lib`: 19 tests passed.
 - CI MSRV job now runs the full workspace with all features.
+- Added SQLite failure injection (page limit, write lock, `query_only`), frozen
+  wire fixtures, a `cargo-fuzz` target, a 60-second three-peer soak, and a
+  file-backed durability benchmark.
 
 ### Tests
 
@@ -35,6 +38,12 @@ risks. No entry claims work that has no evidence.
 - `cargo +1.89.0 test --workspace --all-features`: pass.
 - `cargo run --release -p replicord --example alloc_profile`: capture 15.0
   allocations/op, export 9.2, apply 17.0.
+- `cargo +nightly fuzz run message -- -max_total_time=60`: 1,528,923 executions,
+  no crash.
+- `cargo run --release -p replicord --example soak -- 60`: 77,892 rounds, 14,761
+  sessions, 5,996 rows, 17 MiB RSS, exact convergence.
+- `cargo run --release -p replicord --example perf_file`: 16,439 rows/s bulk,
+  0.16 ms/commit per row, reopen clean.
 
 ### Bugs found and fixed
 

@@ -139,3 +139,44 @@ Any published number must be accompanied by the machine, Rust/SQLite versions,
 command, and run count. Do not compare across machines. Do not treat a single
 run as a regression: the same binary varied by more than 2× on this VM during
 concurrent compilation.
+
+## File-backed durability
+
+Command: `cargo run --release -p replicord --example perf_file` (bundled SQLite,
+`synchronous=FULL`, temporary directory on the machine's local disk).
+
+| Workload | Result |
+|---|---|
+| 20,000 rows in one transaction | 1.217 s, 16,439 rows/s |
+| 500 rows, one transaction each | 0.081 s, 0.16 ms/commit, 6,180 rows/s |
+| Reopen | 20,500 rows and 20,500 logged ops, 6.0 MiB database |
+
+The bulk rate is close to the in-memory capture rate because it pays one commit.
+The per-transaction number is the durability cost an application pays per write.
+It is storage-dependent and is not a promise for other disks.
+
+## Fuzzing
+
+Command: `cargo +nightly fuzz run message -- -max_total_time=60 -rss_limit_mb=2048`.
+
+1,528,923 executions in 61 s, no crash or assertion failure. The target covers
+`Message::decode`, re-encode/decode stability, and the envelope path. It does not
+cover the SQLite store or the transport handshakes.
+
+## Soak
+
+Command: `cargo run --release -p replicord --example soak -- 60`.
+
+| Metric | Result |
+|---|---|
+| Random rounds | 77,892 |
+| Sessions (including final full mesh) | 14,761 |
+| Rows at the end | 5,996 |
+| Round rate | 1,298/s |
+| Peak RSS | 17,372 KiB |
+| Final convergence | Exact for all three peers |
+
+The soak writes, updates, and deletes random rows on three file-backed replicas,
+restarts a replica at random, and synchronizes random pairs. It proves bounded
+memory and convergence for this workload and duration, not for hours or millions
+of operations.

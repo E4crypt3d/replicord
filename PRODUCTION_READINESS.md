@@ -15,16 +15,18 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 | Peer authentication | Mutual TLS pinning + identity binding | Proven for `tls` |
 | Transport independence | In-memory, TCP, Unix, TLS, WebSocket, WSS | Proven on loopback |
 | Memory bounds | Frame, export, pending, peers, values, conflicts | Proven by tests |
+| File-backed performance | 16.4k rows/s bulk; 0.16 ms/commit per row | Partial (one machine) |
 | Schema migration | v1→v2→v3 fixture | Proven |
 | MSRV | 1.89 all features | Proven |
 | System SQLite | 3.46.1 check | Partial (check, not full tests) |
 | Miri (core only) | Nightly 1.102, 19 lib tests | Proven for the pure-Rust core |
 | Power loss | No rig | Not proven |
-| Disk full / read-only FS | No injection | Not proven |
+| Disk full | `max_page_count` simulation, rollback and recovery test | Partial (not a real full filesystem) |
+| Read-only connection | `query_only`, typed failure and recovery | Partial (not a read-only mount) |
 | Multi-process writers | No test | Not proven |
 | Old peer ↔ new peer | No released version/fixture | Not proven |
-| Fuzzing | Proptest only | Partial |
-| Long soak / millions of ops | No run | Not proven |
+| Fuzzing | 60 s, 1.53M decoder inputs, no crash | Partial |
+| Long soak | 60 s, 77,892 rounds, 14,761 sessions, 17 MiB RSS | Partial |
 | Live Cloudflare Worker / WireGuard | No deployment | Not proven |
 | Windows/macOS/Android/WASM | No runner | Not proven |
 | Security review | Internal only | Partial |

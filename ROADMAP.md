@@ -7,9 +7,9 @@ complete only when its tests and documentation exist.
 
 1. **Close correctness gaps found by the catalog.**
    - Resolver panic conversion is done; add the regression test to CI.
-   - Add disk-full (`SQLITE_FULL`) and lock-timeout tests using `PRAGMA
-     max_page_count` and a second connection.
-   - Add a two-process access test and document the outcome.
+   - Disk-full, write-lock, and read-only-connection tests are done with
+     `PRAGMA max_page_count`, a second connection, and `PRAGMA query_only`.
+   - Add a true two-process access test and a read-only mount test.
 2. **Crash and power-loss evidence.**
    - Process-kill at controlled points (fork/exec harness) for before-commit,
      after-commit, and mid-session.
@@ -24,9 +24,9 @@ complete only when its tests and documentation exist.
    - Add a `replicord-compat` test binary that runs the current peer against a
      recorded peer transcript.
 5. **Fuzzing and soak.**
-   - `cargo-fuzz` target for `Message::decode` and the sync state machine with a
-     mock store.
-   - Eight-hour soak with periodic syncs, reopens, and pruning.
+   - `cargo-fuzz` target for `Message::decode` is in `fuzz/`; add a target for the
+     sync state machine with a mock store.
+   - A 60-second soak exists; extend to eight hours with pruning.
 
 ## Next
 

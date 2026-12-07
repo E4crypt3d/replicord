@@ -221,7 +221,7 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 | SEC-11 | Replay attacks | Replayed frames | Idempotent by operation id | Duplicate tests | Tested |
 | SEC-12 | Unauthorized operation injection | No credentials | TLS/WS auth rejects | TLS/WS tests | Tested |
 | SEC-13 | Forged peer identity | Claimed id | Must match TLS cert | `the_protocol_identity...` | Tested |
-| SEC-14 | Invalid signatures | TLS | Handshake failure | TLS tests | Tested |
+| SEC-14 | Invalid signatures | TLS | Handshake failure | TLS tests; decoder fuzzed 1.5M inputs | Tested |
 | SEC-15 | Expired credentials | Cert validity | webpki rejects at handshake | Not injected | Gap |
 | SEC-16 | Downgrade attack | Older protocol | Exact version match; no downgrade | `future_protocol...` | Tested |
 | SEC-17 | Protocol-version confusion | Wrong envelope | Typed error | Protocol tests | Tested |
@@ -247,7 +247,7 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 | RES-08 | Memory pressure | Allocation failure | No custom handling; process aborts | — | Gap |
 | RES-09 | Custom resolver panics | Unwind through apply | Typed error, rollback, no corrupt state | `a_panicking_resolver...` | Tested (fixed) |
 | RES-10 | CPU saturation | Slow peer | Timeouts; no busy wait | Session bounds | Partial |
-| RES-11 | Disk exhaustion | Full disk | Transaction fails; no partial state | — | Gap |
+| RES-11 | Disk exhaustion | Full disk | Transaction fails; no partial state | `a_full_database...` (`max_page_count` simulation) | Tested |
 | RES-12 | File descriptor exhaustion | Socket open fails | Typed transport error | — | Gap |
 | RES-13 | Thread exhaustion | Caller creates threads | Application concern | — | N/A |
 | RES-14 | Channel saturation | Unbounded test channel | Test harness only; not production | `replicord-testing` | Partial |
@@ -269,7 +269,7 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 |---|---|---|---|---|---|
 | APP-01 | App changes data during a session | Same connection | One connection; writes interleave between sessions only | Design | Partial |
 | APP-02 | Multiple application connections | Unmanaged write | Fails loudly: missing capture function | `unmanaged_connections...` | Tested |
-| APP-03 | Multiple processes open the same DB | Lock contention | `SQLITE_BUSY`; one writer | — | Gap |
+| APP-03 | Multiple processes open the same DB | Lock contention | `SQLITE_BUSY`; one writer | Second-connection lock test; no process test | Partial |
 | APP-04 | Developer modifies a registered table | Schema drift | Typed error on open/migration path | `schema_drift` | Tested |
 | APP-05 | Disable and re-enable a table | Unregister/register | Triggers removed/reinstalled; history kept | `a_table_can_be_unregistered...` | Tested |
 | APP-06 | Rename a column | Shape change | `SchemaDrift`; explicit migration | `schema_drift` | Tested |

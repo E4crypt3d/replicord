@@ -5,14 +5,15 @@ coverage tool (`cargo-llvm-cov`, tarpaulin) was available in this environment.
 
 ## Summary
 
-- 155 `#[test]` functions across 27 test binaries and unit-test modules.
+- 163 `#[test]` functions across 29 test binaries and unit-test modules.
 - 2 property tests with randomized seeds and delivery orders.
 - 3 proptest fuzz properties over arbitrary frame bytes and envelopes.
 - End-to-end tests over in-memory channels, loopback TCP, Unix sockets, mutual
   TLS, WebSocket, and WebSocket inside mutual TLS.
 - Randomized four-peer mesh with restarts.
 - Fault injection: failed send between commit and ack, stalled peer, bounded
-  session, regressed ack, panicking resolver.
+  session, regressed ack, panicking resolver, page-limit exhaustion, write-lock
+  timeout, and a read-only connection.
 
 Latest gate:
 
@@ -36,6 +37,8 @@ cargo check --workspace --no-default-features     # pass (system SQLite 3.46.1)
 | Conflict policies | `tests/convergence.rs`, `tests/e2e.rs`, `tests/property.rs` | Report-only, LWW, custom resolvers, order independence, panicking resolver |
 | Durability and recovery | `tests/maintenance.rs`, `tests/edge_cases.rs` | Crash after commit before ack, clock/log regression, reset, pruning, restart |
 | Bounds | `tests/bounds.rs` | Frame/export/pending/peer/conflict limits, large values, batch limit |
+| SQLite failure injection | `tests/sqlite_failures.rs` | Page-limit exhaustion rollback and recovery, write-lock timeout, `query_only` writes |
+| Wire compatibility | `tests/wire_fixture.rs` | Frozen bytes for handshake, operations, acknowledgement, done, abort |
 | End-to-end | `tests/e2e.rs`, `tests/two_people.rs`, `tests/stress.rs`, `tests/net.rs`, `tests/websocket.rs`, `tests/tls*.rs` | Three peers, two people offline/restart, four-peer mesh, real sockets, TLS, WebSocket |
 | API contract | `tests/api_contract.rs` | `Send`/`Sync`, error composition, `Debug`/`Clone` |
 
@@ -54,10 +57,11 @@ become a named regression test. No such failure is currently open.
 
 ## Explicitly not covered
 
-- True power loss, disk-full (`SQLITE_FULL`), read-only filesystems, corrupt WAL,
-  and filesystem-level backup/copy.
-- Multi-process access to the same database, two connections writing at once,
-  and lock-timeout behavior under contention.
+- True power loss, a genuinely full filesystem, a read-only mount, corrupt WAL,
+  and filesystem-level backup/copy. Disk exhaustion is simulated with
+  `PRAGMA max_page_count`, and read-only with `PRAGMA query_only`.
+- Two processes writing to one database. A second connection holding a write
+  lock is tested, but not process-level contention.
 - A live Cloudflare Worker, WireGuard, SSH, or `cloudflared` tunnel.
 - Windows, macOS, x86_64, Android, or WASM.
 - Old-peer ↔ new-peer wire compatibility (no released previous version).
@@ -76,3 +80,15 @@ become a named regression test. No such failure is currently open.
 - Randomized tests use fixed seeds or print the seed on failure.
 - Network tests bind ephemeral loopback ports and set read/write timeouts.
 - Tests do not hide errors with `let _ =` unless the error is the subject.
+
+## Fuzzing
+
+`fuzz/` contains a `cargo-fuzz` target for `Message::decode`. A 60-second run
+executed 1,528,923 inputs without a crash (2026-12-08). The corpus is not
+committed. The store and transport handshakes have no fuzz target yet.
+
+## Soak
+
+`examples/soak.rs` runs three file-backed replicas with random writes, sessions,
+and restarts, then asserts exact convergence. A 60-second run completed 77,892
+rounds and 14,761 sessions at 17 MiB RSS. This is not an hours-long soak.
