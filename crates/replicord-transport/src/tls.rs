@@ -229,16 +229,20 @@ impl Write for Connection {
     }
 }
 
-/// An authenticated, encrypted message stream.
+/// An encrypted message stream.
+///
+/// Mutual TLS streams carry the pinned peer identity; public-CA streams do not,
+/// because a CA-signed certificate does not identify a Replicord replica.
 pub struct TlsStream {
     connection: Connection,
-    peer_id: PeerId,
+    peer_id: Option<PeerId>,
     max_frame_bytes: usize,
 }
 
 impl TlsStream {
-    /// Identity proven by the peer certificate.
-    pub fn peer_id(&self) -> PeerId {
+    /// Identity proven by the peer certificate, if the connection used mutual
+    /// TLS with pinned certificates.
+    pub fn peer_id(&self) -> Option<PeerId> {
         self.peer_id
     }
 }
@@ -269,7 +273,7 @@ impl MessageStream for TlsStream {
     }
 
     fn authenticated_peer(&self) -> Option<PeerId> {
-        Some(self.peer_id)
+        self.peer_id
     }
 }
 
@@ -296,7 +300,7 @@ fn negotiate_client(
     let _ = stream.sock.set_write_timeout(io_timeout);
     Ok(TlsStream {
         connection: Connection::Client(stream),
-        peer_id,
+        peer_id: Some(peer_id),
         max_frame_bytes: MAX_FRAME_BYTES,
     })
 }
@@ -376,10 +380,113 @@ impl TlsListener {
         let _ = stream.sock.set_write_timeout(self.io_timeout);
         Ok(TlsStream {
             connection: Connection::Server(stream),
-            peer_id,
+            peer_id: Some(peer_id),
             max_frame_bytes: self.max_frame_bytes,
         })
     }
+}
+
+/// Options for a public-CA TLS client connection.
+#[cfg(feature = "tls-public")]
+#[derive(Clone, Debug)]
+pub struct PublicTlsConfig {
+    /// Largest accepted or sent frame.
+    pub max_frame_bytes: usize,
+    /// Handshake deadline; `None` waits indefinitely.
+    pub handshake_timeout: Option<Duration>,
+    /// Applied to the socket after the handshake.
+    pub io_timeout: Option<Duration>,
+}
+
+#[cfg(feature = "tls-public")]
+impl Default for PublicTlsConfig {
+    fn default() -> Self {
+        Self {
+            max_frame_bytes: MAX_FRAME_BYTES,
+            handshake_timeout: Some(DEFAULT_HANDSHAKE_TIMEOUT),
+            io_timeout: Some(DEFAULT_IO_TIMEOUT),
+        }
+    }
+}
+
+/// Connect with public-CA certificate verification from the operating system's
+/// trust store.
+///
+/// There is no pinned peer identity on this path: a WebPKI certificate proves
+/// the host, not the Replicord replica behind it. The protocol handshake peer
+/// id is therefore self-asserted. Use mutual TLS when identity matters, or put
+/// an application-level bearer token in front of a WebSocket relay.
+#[cfg(feature = "tls-public")]
+pub fn connect_public(
+    addr: impl ToSocketAddrs,
+    server_name: &str,
+    config: &PublicTlsConfig,
+) -> Result<TlsStream> {
+    let loaded = rustls_native_certs::load_native_certs();
+    if loaded.certs.is_empty() {
+        let detail = loaded
+            .errors
+            .first()
+            .map(|error| error.to_string())
+            .unwrap_or_else(|| "no certificates found".into());
+        return Err(transport_error(format!(
+            "could not load system trust roots: {detail}"
+        )));
+    }
+    let mut roots = RootCertStore::empty();
+    for certificate in loaded.certs {
+        roots
+            .add(certificate)
+            .map_err(|error| transport_error(format!("system root: {error}")))?;
+    }
+    connect_public_with_roots(addr, server_name, roots, config)
+}
+
+/// Public-CA connection with an explicit root store, for private CAs and tests.
+#[cfg(feature = "tls-public")]
+pub fn connect_public_with_roots(
+    addr: impl ToSocketAddrs,
+    server_name: &str,
+    roots: RootCertStore,
+    config: &PublicTlsConfig,
+) -> Result<TlsStream> {
+    if config.max_frame_bytes == 0 {
+        return Err(transport_error("max_frame_bytes must be greater than zero"));
+    }
+    install_provider();
+    let socket = TcpStream::connect(addr).map_err(transport_error)?;
+    socket
+        .set_nodelay(true)
+        .map_err(|error| transport_error(format!("TCP_NODELAY: {error}")))?;
+    if let Some(timeout) = config.handshake_timeout {
+        socket
+            .set_read_timeout(Some(timeout))
+            .map_err(transport_error)?;
+        socket
+            .set_write_timeout(Some(timeout))
+            .map_err(transport_error)?;
+    }
+    let server_name = ServerName::try_from(server_name.to_owned())
+        .map_err(|_| transport_error("invalid TLS server name"))?;
+    // No ALPN: public endpoints such as a Worker or reverse proxy are not
+    // expected to know the Replicord protocol identifier.
+    let client_config = ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connection = ClientConnection::new(Arc::new(client_config), server_name)
+        .map_err(|error| transport_error(format!("client connection: {error}")))?;
+    let mut stream = StreamOwned::new(connection, socket);
+    stream
+        .conn
+        .complete_io(&mut stream.sock)
+        .map_err(|error| transport_error(format!("TLS handshake: {error}")))?;
+    let _ = stream.sock.set_read_timeout(config.io_timeout);
+    let _ = stream.sock.set_write_timeout(config.io_timeout);
+    Ok(TlsStream {
+        connection: Connection::Client(stream),
+        peer_id: None,
+        max_frame_bytes: config.max_frame_bytes,
+    })
 }
 
 /// Listen for peers. Every accepted connection must present a pinned
@@ -393,4 +500,59 @@ pub fn listen(addr: impl ToSocketAddrs, config: &TlsConfig) -> Result<TlsListene
         handshake_timeout: config.handshake_timeout,
         io_timeout: config.io_timeout,
     })
+}
+
+#[cfg(all(test, feature = "tls-public"))]
+mod public_tests {
+    use super::*;
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    #[test]
+    fn public_ca_client_verifies_an_explicit_root_and_frames_bytes() {
+        install_provider();
+        let certified =
+            rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).expect("certificate");
+        let certificate = certified.cert.der().clone();
+        let key = PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der());
+        let server_config = Arc::new(
+            ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(vec![certificate.clone()], key.into())
+                .expect("server config"),
+        );
+
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("bind");
+        let address = listener.local_addr().expect("addr");
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().expect("accept");
+            socket
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("timeout");
+            let connection = ServerConnection::new(server_config).expect("connection");
+            let mut stream = StreamOwned::new(connection, socket);
+            stream
+                .conn
+                .complete_io(&mut stream.sock)
+                .expect("server handshake");
+            assert_eq!(
+                read_frame(&mut stream, MAX_FRAME_BYTES).expect("read"),
+                b"ping"
+            );
+            write_frame(&mut stream, b"pong", MAX_FRAME_BYTES).expect("write");
+        });
+
+        let mut roots = RootCertStore::empty();
+        roots.add(certificate).expect("root");
+        let config = PublicTlsConfig {
+            io_timeout: Some(Duration::from_secs(5)),
+            ..PublicTlsConfig::default()
+        };
+        let mut client =
+            connect_public_with_roots(address, "localhost", roots, &config).expect("connect");
+        assert_eq!(client.peer_id(), None);
+        client.send_frame(b"ping").expect("send");
+        assert_eq!(client.recv_frame().expect("receive"), b"pong");
+        server.join().expect("server thread");
+    }
 }

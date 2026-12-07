@@ -40,6 +40,9 @@ First implementation of the replication engine.
   ping/pong, close handling, and masking; usable over TLS for `wss`.
 - Cloudflare Worker relay example that forwards WebSocket messages to a TCP
   listener with backpressure and an optional shared token.
+- Public-CA TLS client (`tls-public`) using the operating system trust store,
+  with an explicit-root variant for private CAs and tests. It carries no pinned
+  replica identity, unlike mutual TLS.
 - Metadata versioning with a v1 -> v2 -> v3 migration (v3 stores the Lamport
   counter so a write made after observing a remote write always outranks it);
   open-time clock/log consistency check; peer-aware history pruning; metadata

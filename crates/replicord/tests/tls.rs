@@ -49,11 +49,11 @@ fn peers_synchronize_over_mutual_tls() {
     let outcome = std::thread::scope(|scope| {
         let responder = scope.spawn(|| {
             let mut stream = listener.accept().expect("accept");
-            assert_eq!(stream.peer_id(), a_creds.peer_id());
+            assert_eq!(stream.peer_id(), Some(a_creds.peer_id()));
             replicord::synchronize(&mut b, &mut stream, Role::Responder, &SyncConfig::default())
         });
         let mut stream = connect(address, &a_config).expect("connect");
-        assert_eq!(stream.peer_id(), b_creds.peer_id());
+        assert_eq!(stream.peer_id(), Some(b_creds.peer_id()));
         let initiator =
             replicord::synchronize(&mut a, &mut stream, Role::Initiator, &SyncConfig::default());
         (initiator, responder.join().expect("responder"))

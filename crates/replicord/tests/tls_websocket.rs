@@ -46,15 +46,13 @@ fn sync_over_websocket_inside_mutual_tls() {
         let responder = scope.spawn(|| {
             let tls = listener.accept().expect("accept TLS");
             let peer = tls.peer_id();
-            let mut stream =
-                WebSocketStream::server_with_peer(tls, &server_ws, Some(peer)).expect("ws");
+            let mut stream = WebSocketStream::server_with_peer(tls, &server_ws, peer).expect("ws");
             synchronize(&mut b, &mut stream, Role::Responder, &SyncConfig::default())
         });
         let tls = connect(address, &a_config).expect("TLS connect");
         let peer = tls.peer_id();
         let mut stream =
-            WebSocketStream::client_with_peer(tls, "b.replicord.test", &ws, Some(peer))
-                .expect("ws");
+            WebSocketStream::client_with_peer(tls, "b.replicord.test", &ws, peer).expect("ws");
         assert_eq!(stream.peer_id(), Some(b_creds.peer_id()));
         synchronize(&mut a, &mut stream, Role::Initiator, &SyncConfig::default())
             .expect("initiator");

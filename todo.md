@@ -92,6 +92,7 @@ warnings` and `cargo doc --no-deps` are clean. Not released.
 - [x] Self-signed Ed25519 certificates with `rcgen`; certificate hash as peer identity.
 - [x] TCP + rustls mutual TLS with pinned certificates, ALPN `replicord/1`, handshake and I/O timeouts.
 - [x] Peer allowlist: certificates outside the pinned set are rejected during the handshake.
+- [x] Public-CA TLS client (`tls-public`) with system roots and an explicit-root variant, tested against a local rustls server.
 - [x] Protocol identity must equal the transport-proven identity.
 - [x] Framed, versioned envelope: magic, wire version, message type, size limit.
 - [x] All peer bytes validated before any transaction; typed errors.

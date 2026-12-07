@@ -14,6 +14,7 @@ default = ["bundled"]
 # Compile the SQLite engine from source instead of linking a system library.
 bundled = ["replicord-sqlite/bundled"]
 tls = ["replicord-transport/tls"]
+tls-public = ["replicord-transport/tls-public"]
 websocket = ["replicord-transport/websocket"]
 
 [dependencies]

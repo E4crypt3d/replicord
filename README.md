@@ -27,8 +27,8 @@ replicord::synchronize(&mut replica, &mut stream, replicord::Role::Initiator, &c
 ## Status
 
 Pre-release. The SQLite engine, conflict policies, and protocol are implemented
-and tested for the guarantees below. Optional features add mutual TLS over TCP
-(`tls`) and WebSocket/`wss` transport (`websocket`); plain TCP, Unix sockets,
+and tested for the guarantees below. Optional features add mutual TLS over TCP (`tls`), public-CA TLS
+(`tls-public`), and WebSocket/`wss` transport (`websocket`); plain TCP, Unix sockets,
 stdio, and any `Read + Write` work without them, so WireGuard, SSH,
 `cloudflared`, `socat`, and Cloudflare Worker relays are supported. Do not
 deploy this as the only copy of data.

@@ -27,6 +27,7 @@ reorder them.
 | Unix domain socket | `net::{connect_unix, UnixListener}` | none, Unix only | no TCP stack, filesystem permissions |
 | stdin/stdout | `net::stdio()` | none | for tunnel processes that own the socket |
 | Mutual TLS over TCP | `tls::{connect, listen}` | `tls` | pinned Ed25519 certificates, ALPN `replicord/1` |
+| Public-CA TLS | `tls::connect_public` | `tls-public` | system roots, no client certificate, no pinned replica identity |
 | WebSocket | `websocket::{WebSocketStream, WebSocketConfig}` | `websocket` | binary messages; works through browsers, proxies, Workers |
 | WebSocket over TLS (`wss`) | `websocket` over `tls` | `tls`, `websocket` | terminate TLS in the transport, then handshake |
 | WireGuard / Tailscale / SSH | TCP or Unix over the interface | none | no Replicord-specific code |
@@ -104,7 +105,7 @@ identity through:
 let tls = replicord::tls::connect(address, &tls_config)?;
 let peer = tls.peer_id();
 let mut stream =
-    WebSocketStream::client_with_peer(tls, "replicord.example.com", &ws_config, Some(peer))?;
+    WebSocketStream::client_with_peer(tls, "replicord.example.com", &ws_config, peer)?;
 ```
 
 ### Cloudflare Workers

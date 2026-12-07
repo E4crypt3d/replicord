@@ -15,6 +15,10 @@ The optional `tls` feature provides:
 - Client and server certificate verification against the pinned set.
 - The verified certificate's hash exposed as `TlsStream::peer_id()`.
 
+`TlsStream::peer_id()` returns `Option<PeerId>`: it is `Some` only for mutual
+TLS with pinned certificates. Public-CA TLS (`tls-public`) verifies a hostname,
+not a replica.
+
 The sync driver compares the identity claimed in the protocol handshake with
 the identity proven by the transport. A replica that claims another peer's id
 is rejected before any operation is read.
@@ -43,6 +47,9 @@ shapes:
   `WebSocketStream::client_with_peer`/`server_with_peer` and pass
   `TlsStream::peer_id()`. The protocol handshake then checks the pinned
   certificate identity exactly as it does for bare TLS.
+- **Public-CA TLS to the edge.** `tls::connect_public` uses the system trust
+  store and sends no client certificate, so the Worker or proxy must
+  authenticate the application another way. The peer id is self-asserted.
 - **TLS terminated by a proxy.** A Cloudflare Worker or reverse proxy
   authenticates the client at the edge. Replicord cannot see a certificate, so
   configure `WebSocketConfig::authorization` with a shared bearer token and
