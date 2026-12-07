@@ -306,7 +306,9 @@ fn a_parked_operation_that_arrives_in_the_same_batch_is_not_applied_twice() {
     let first = buffered_op(origin, 1, 8);
     let second = buffered_op(origin, 2, 8);
     // Park the second operation, then deliver both in one batch.
-    replica.apply_ops(&[second.clone()]).expect("park");
+    replica
+        .apply_ops(std::slice::from_ref(&second))
+        .expect("park");
     assert_eq!(replica.pending_count().expect("pending"), 1);
     let report = replica.apply_ops(&[first, second]).expect("apply both");
     assert_eq!(report.applied, 2, "{report:?}");
