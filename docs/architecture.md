@@ -93,7 +93,7 @@ dependency) ends the phase without looping, and is reported as `stalled`.
 
 | Table | Contents |
 |---|---|
-| `_replicord_state` | Single row: peer id, metadata schema version, protocol version. |
+| `_replicord_state` | Single row: peer id, metadata schema version, protocol version, Lamport counter. |
 | `_replicord_clock` | Applied contiguous prefix per origin. |
 | `_replicord_ops` | Append-only operation log, unique `(origin, counter)`, local insertion order. |
 | `_replicord_op_deps` | Normalized dependency vectors per operation. |

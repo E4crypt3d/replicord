@@ -54,5 +54,8 @@ First implementation of the replication engine.
   resource-limit error.
 - Per-table SQL is built once, prepared statements are reused, and query
   parameters borrow text and blob values instead of copying them.
+- Bounds on remembered peer progress (`max_known_peers`) and paged conflict
+  reads (`conflicts_page`) so neither table can be loaded or grown without a
+  ceiling.
 - Documentation: architecture, protocol, conflicts, security, transports,
   recovery, limitations, measured performance.

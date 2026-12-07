@@ -192,3 +192,61 @@ fn parked_operations_are_bounded() {
         .expect_err("second op exceeds the parked count ceiling");
     assert!(error.to_string().contains("parked operations"), "{error}");
 }
+
+#[test]
+fn remembered_peer_progress_is_bounded() {
+    let replica = Replica::open_in_memory(ReplicaConfig {
+        max_known_peers: 1,
+        ..ReplicaConfig::new(PeerId::from_bytes([11; 32]))
+    })
+    .expect("open");
+    let first = PeerId::from_bytes([21; 32]);
+    replica
+        .record_peer_progress(first, &VersionVector::new())
+        .expect("first peer");
+    // Updating an already known peer does not consume another slot.
+    replica
+        .record_peer_progress(first, &VersionVector::new())
+        .expect("same peer again");
+    let error = replica
+        .record_peer_progress(PeerId::from_bytes([22; 32]), &VersionVector::new())
+        .expect_err("second peer exceeds the ceiling");
+    assert!(error.to_string().contains("peer table"), "{error}");
+}
+
+#[test]
+fn conflicts_are_paged_without_hiding_entries() {
+    let schema = "CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT NOT NULL)";
+    let mut a =
+        Replica::open_in_memory(ReplicaConfig::new(PeerId::from_bytes([31; 32]))).expect("open a");
+    a.connection().execute_batch(schema).expect("schema");
+    a.register_table("notes").expect("register");
+    let mut b =
+        Replica::open_in_memory(ReplicaConfig::new(PeerId::from_bytes([32; 32]))).expect("open b");
+    b.connection().execute_batch(schema).expect("schema");
+    b.register_table("notes").expect("register");
+
+    for id in 0..3 {
+        a.connection()
+            .execute("INSERT INTO notes (id, body) VALUES (?1, 'from a')", [id])
+            .expect("insert a");
+        b.connection()
+            .execute("INSERT INTO notes (id, body) VALUES (?1, 'from b')", [id])
+            .expect("insert b");
+    }
+    let ops = b
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
+    a.apply_ops(&ops).expect("apply");
+    assert_eq!(a.conflicts().expect("all").len(), 3);
+    assert_eq!(a.conflicts_page(0, None).expect("empty").len(), 0);
+
+    let first = a.conflicts_page(2, None).expect("first page");
+    assert_eq!(first.len(), 2);
+    let second = a
+        .conflicts_page(2, Some(first.last().expect("last").id))
+        .expect("second page");
+    assert_eq!(second.len(), 1);
+    assert!(second[0].id > first[1].id);
+    assert_eq!(a.conflicts().expect("all again").len(), 3);
+}

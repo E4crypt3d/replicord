@@ -77,6 +77,13 @@ requirements, which are stated in `docs/transports.md`.
 - **One replica connection, one sync session at a time.** `Replica` is `Send`
   but not a thread-safe shared handle; use one connection per thread or guard it
   with a mutex. Apply refuses to start inside an application transaction.
+- **Remembered peer progress is bounded** (`max_known_peers`, 4096 by default).
+  A peer that reaches the bound stops the session with a typed resource-limit
+  error; update of an already known peer continues to work.
+- **Conflicts are stored until dismissed.** `conflicts()` loads the whole table;
+  `conflicts_page(limit, after_id)` returns at most 1,000 rows per call for
+  large tables. Call `dismiss_conflict` or `clear_conflicts` when the
+  application has handled them.
 - **Pending is bounded by count and bytes** (`max_pending_ops`, 100,000, and
   `max_pending_bytes`, 64 MiB, by default). Reaching either bound aborts the
   apply transaction with a typed resource-limit error instead of growing

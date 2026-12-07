@@ -116,7 +116,8 @@ warnings` and `cargo doc --no-deps` are clean. Not released.
 - [x] Peer progress recorded from acknowledgements only (regression fixed and tested).
 - [x] Corrupted metadata (truncated log, clock ahead) yields typed errors, never silent repair.
 - [x] Metadata v1 -> v3 migration from a real old-schema fixture, including the stored Lamport column.
-- [x] Bounded pending (count and bytes), origins, dependencies, values, rows, frames, and batches.
+- [x] Bounded pending (count and bytes), origins, remembered peers, dependencies, values, rows, frames, and batches.
+- [x] Paged conflict reads so a large conflict table is not loaded in one call.
 - [x] Export stops at the frame byte budget, so large values cross in several batches instead of materializing one oversized in-memory batch.
 - [x] Per-table SQL built once, prepared-statement reuse, and borrowed query parameters on the write and apply paths.
 - [x] Two-people offline-edit/restart e2e and randomized four-peer mesh stress test with restarts.

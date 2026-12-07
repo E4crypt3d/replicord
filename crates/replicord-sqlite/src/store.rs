@@ -44,6 +44,11 @@ pub struct ReplicaConfig {
     /// Parked operations are resent and must not exhaust memory or disk while
     /// a gap in the log is repaired.
     pub max_pending_bytes: usize,
+    /// Ceiling on peers whose progress is remembered for pruning safety.
+    ///
+    /// A remote id is recorded on every handshake and acknowledgement. Without
+    /// a bound, a peer rotating identities could grow the table forever.
+    pub max_known_peers: usize,
     /// Enable SQLite recursive triggers on this connection.
     ///
     /// Required for `INSERT OR REPLACE` to emit the implicit delete to the
@@ -62,6 +67,7 @@ impl ReplicaConfig {
             busy_timeout: Duration::from_secs(5),
             max_pending_ops: 100_000,
             max_pending_bytes: 64 * 1024 * 1024,
+            max_known_peers: 4096,
             recursive_triggers: false,
         }
     }
@@ -80,6 +86,7 @@ pub struct Replica {
     fingerprint: [u8; 32],
     max_pending_ops: usize,
     max_pending_bytes: usize,
+    max_known_peers: usize,
     sql: std::collections::BTreeMap<String, TableSql>,
     resolvers: ResolverRegistry,
 }
@@ -165,6 +172,7 @@ impl Replica {
             fingerprint,
             max_pending_ops: config.max_pending_ops,
             max_pending_bytes: config.max_pending_bytes,
+            max_known_peers: config.max_known_peers,
             sql,
             resolvers: ResolverRegistry::new(),
         })
@@ -340,41 +348,42 @@ impl Replica {
     }
 
     /// Conflicts persisted for application inspection, oldest first.
+    ///
+    /// Loads every conflict. Use [`Replica::conflicts_page`] when the table may
+    /// be large.
     pub fn conflicts(&self) -> Result<Vec<ConflictRecord>> {
         let mut statement = self.conn.prepare(
             "SELECT id, op_origin, op_counter, table_name, pk, column_name, reason
              FROM _replicord_conflicts ORDER BY id",
         )?;
         let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, Vec<u8>>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, Vec<u8>>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, String>(6)?,
-                ))
-            })?
+            .query_map([], conflict_columns)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        decode_conflicts(rows)
+    }
 
-        rows.into_iter()
-            .map(|(id, origin, counter, table, pk, column, reason)| {
-                Ok(ConflictRecord {
-                    id,
-                    op_id: OpId::new(
-                        schema::decode_peer_id(&origin)?,
-                        u64::try_from(counter)
-                            .map_err(|_| Error::CorruptMetadata("negative op counter".into()))?,
-                    ),
-                    table,
-                    pk: values::decode_row(&pk)?,
-                    column,
-                    reason,
-                })
-            })
-            .collect()
+    /// One page of persisted conflicts, oldest first.
+    ///
+    /// `after_id` continues from the last id of the previous page. `limit` is
+    /// capped at 1,000 entries so a single call cannot exhaust memory.
+    pub fn conflicts_page(
+        &self,
+        limit: usize,
+        after_id: Option<i64>,
+    ) -> Result<Vec<ConflictRecord>> {
+        let limit = limit.min(1_000);
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let after = after_id.unwrap_or(0);
+        let mut statement = self.conn.prepare(
+            "SELECT id, op_origin, op_counter, table_name, pk, column_name, reason
+             FROM _replicord_conflicts WHERE id > ?1 ORDER BY id LIMIT ?2",
+        )?;
+        let rows = statement
+            .query_map(rusqlite::params![after, limit as i64], conflict_columns)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        decode_conflicts(rows)
     }
 
     /// Mark one persisted conflict as handled by the application.
@@ -507,6 +516,24 @@ impl Replica {
 
     /// Store what a peer reported holding. Used for pruning safety.
     pub fn record_peer_progress(&self, peer: PeerId, applied: &VersionVector) -> Result<()> {
+        let known: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM _replicord_peers WHERE peer_id = ?1)",
+            [peer.as_bytes().as_slice()],
+            |row| row.get(0),
+        )?;
+        if !known {
+            let count: i64 =
+                self.conn
+                    .query_row("SELECT count(*) FROM _replicord_peers", [], |row| {
+                        row.get(0)
+                    })?;
+            if count as usize >= self.max_known_peers {
+                return Err(Error::ResourceLimit(format!(
+                    "peer table reached the configured maximum of {} entries",
+                    self.max_known_peers
+                )));
+            }
+        }
         let encoded = postcard::to_allocvec(applied)?;
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -1363,6 +1390,39 @@ fn persist_clock(conn: &Connection, clock: &VersionVector) -> Result<()> {
         ])?;
     }
     Ok(())
+}
+
+type RawConflict = (i64, Vec<u8>, i64, String, Vec<u8>, Option<String>, String);
+
+fn conflict_columns(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawConflict> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+    ))
+}
+
+fn decode_conflicts(rows: Vec<RawConflict>) -> Result<Vec<ConflictRecord>> {
+    rows.into_iter()
+        .map(|(id, origin, counter, table, pk, column, reason)| {
+            Ok(ConflictRecord {
+                id,
+                op_id: OpId::new(
+                    schema::decode_peer_id(&origin)?,
+                    u64::try_from(counter)
+                        .map_err(|_| Error::CorruptMetadata("negative op counter".into()))?,
+                ),
+                table,
+                pk: values::decode_row(&pk)?,
+                column,
+                reason,
+            })
+        })
+        .collect()
 }
 
 fn advance_lamport(conn: &Connection, lamport: u64) -> Result<()> {
