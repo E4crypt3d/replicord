@@ -9,7 +9,7 @@ Status: 2026-12-08. `Verified` means a command was run in this environment.
 |---|---|---|
 | rustc 1.99.1 (stable, aarch64-unknown-linux-gnu) | workspace, all features | Verified: tests, clippy, docs |
 | rustc 1.89.0 (declared MSRV) | workspace, all features | Verified: full test suite |
-| rustc 1.102.0-nightly | `replicord-core` under Miri | In progress; SQLite FFI is unsupported by Miri |
+| rustc 1.102.0-nightly | `replicord-core` under Miri | Verified: 19 lib tests; SQLite FFI is unsupported by Miri |
 | 1.90–1.98 stable | workspace | Unverified; dependency MSRVs permit 1.89, CI will cover selected versions |
 | Older than 1.89 | — | Unsupported |
 
@@ -29,7 +29,7 @@ Status: 2026-12-08. `Verified` means a command was run in this environment.
 | Engine | Version | Result |
 |---|---|---|
 | Bundled via `libsqlite3-sys` 0.40.0 | 3.54.1 | Verified: default build and all tests |
-| System library | 3.46.1 on this host | Verified: `cargo check --workspace --no-default-features` |
+| System library | 3.46.1 on this host | Verified: `cargo test --workspace --no-default-features` |
 | Minimum supported | 3.45.0 | Runtime guard; lower versions are rejected |
 | 3.54.0 session advisory | Not applicable | `changeset_apply`/session extension is not used |
 
@@ -48,7 +48,7 @@ Status: 2026-12-08. `Verified` means a command was run in this environment.
 | Combination | Result |
 |---|---|
 | Default (`bundled`) | Verified: tests, examples |
-| `--no-default-features` (system SQLite) | Verified: `cargo check` |
+| `--no-default-features` (system SQLite) | Verified: full test suite |
 | `tls` | Verified: mutual TLS, pinned identity, WebSocket over TLS |
 | `tls-public` | Verified: local rustls server, explicit root store |
 | `websocket` | Verified: handshake vectors, loopback TCP, Unix pair, TLS |
@@ -70,7 +70,7 @@ Status: 2026-12-08. `Verified` means a command was run in this environment.
 | PK updates | Captured as delete + insert; tested |
 | Foreign keys | Applied through SQLite; constraint failures become conflicts; not exhaustively tested |
 | Triggers that write other replicated tables | Captured through SQLite; not exhaustively tested |
-| Custom collations / functions in constraints | Supported by SQLite; not tested |
+| Custom collations / functions in constraints | Allowed by SQLite; not tested. Non-BINARY primary-key collation is rejected at registration. |
 | Database encryption extensions | Unverified; not tested with SQLCipher |
 
 ## Transports
@@ -105,7 +105,7 @@ features), MSRV, and cargo-deny licenses/bans/sources. Known gaps:
 |---|---|---|
 | Linux stable, all features | Full suite | Ubuntu |
 | MSRV 1.89, all features | Full suite | Ubuntu |
-| Linux stable, no default features | `cargo check` against system SQLite 3.46.1 | Ubuntu |
+| Linux stable, no default features | Full suite against system SQLite 3.46.1 | Ubuntu |
 | Miri, core library | 19 tests on nightly | Ubuntu nightly |
 | Fuzzing | 1.53M executions in 60 s | Ubuntu nightly, 60 s |
 | Docs with `-D warnings` | `cargo doc --all-features` | Ubuntu |

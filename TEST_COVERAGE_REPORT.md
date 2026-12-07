@@ -5,7 +5,7 @@ coverage tool (`cargo-llvm-cov`, tarpaulin) was available in this environment.
 
 ## Summary
 
-- 171 `#[test]` functions across 29 test binaries and unit-test modules.
+- 172 `#[test]` functions across 29 test binaries and unit-test modules.
 - 2 property tests with randomized seeds and delivery orders.
 - 3 proptest fuzz properties over arbitrary frame bytes and envelopes.
 - End-to-end tests over in-memory channels, loopback TCP, Unix sockets, mutual
@@ -23,7 +23,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings  # clean
 cargo fmt --check                                 # clean
 cargo doc --workspace --no-deps --all-features    # clean
 cargo +1.89.0 test --workspace --all-features     # pass
-cargo check --workspace --no-default-features     # pass (system SQLite 3.46.1)
+cargo test --workspace --no-default-features      # pass (system SQLite 3.46.1)
 cargo deny check advisories bans licenses sources # pass
 ```
 

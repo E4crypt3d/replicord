@@ -875,3 +875,40 @@ fn an_intentional_schema_migration_can_re_register() {
         .expect("row");
     assert_eq!(note, "after migration");
 }
+
+#[test]
+fn a_reused_operation_id_with_different_payload_is_ignored() {
+    use replicord::{Change, Op, OpId, SqlValue, VersionVector};
+
+    let b = new_replica(peer(11));
+    let origin = PeerId::from_bytes([90; 32]);
+    let mut first = Op {
+        id: OpId::new(origin, 1),
+        deps: VersionVector::new(),
+        lamport: 1,
+        table: "notes".into(),
+        pk: vec![SqlValue::Integer(1)],
+        change: Change::Insert {
+            row: vec![
+                SqlValue::Integer(1),
+                SqlValue::Text("first".into()),
+                SqlValue::Integer(0),
+            ],
+        },
+    };
+    b.apply_ops(&[first.clone()]).expect("apply");
+    assert_eq!(bodies(&b), vec![(1, "first".to_owned())]);
+
+    first.change = Change::Insert {
+        row: vec![
+            SqlValue::Integer(1),
+            SqlValue::Text("second".into()),
+            SqlValue::Integer(0),
+        ],
+    };
+    first.lamport = 99;
+    let report = b.apply_ops(&[first]).expect("duplicate");
+    assert_eq!(report.duplicates, 1);
+    assert_eq!(report.applied, 0);
+    assert_eq!(bodies(&b), vec![(1, "first".to_owned())]);
+}

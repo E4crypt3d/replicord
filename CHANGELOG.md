@@ -68,6 +68,8 @@ First implementation of the replication engine.
   deleting its logged history.
 - Opening a database reinstalls missing capture triggers, so a dropped trigger
   cannot silently stop capturing writes.
+- Reusing an operation id with a different payload is ignored and counted as a
+  duplicate; the first accepted operation is immutable.
 - Crash tests SIGKILL a child process before and after commit and verify SQLite
   recovery and log consistency on reopen. These are process-kill tests, not
   power-loss tests.

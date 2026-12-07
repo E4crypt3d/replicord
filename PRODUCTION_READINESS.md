@@ -20,7 +20,7 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 | File-backed performance | 16.4k rows/s bulk; 0.16 ms/commit per row | Partial (one machine) |
 | Schema migration | v1→v2→v3 fixture | Proven |
 | MSRV | 1.89 all features | Proven |
-| System SQLite | 3.46.1 check | Partial (check, not full tests) |
+| System SQLite | 3.46.1 full test suite | Proven |
 | Miri (core only) | Nightly 1.102, 19 lib tests | Proven for the pure-Rust core |
 | Disk full | `max_page_count` simulation, rollback and recovery test | Partial (not a real full filesystem) |
 | Read-only connection | `query_only`, typed failure and recovery | Partial (not a read-only mount) |

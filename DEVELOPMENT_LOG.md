@@ -27,6 +27,8 @@ risks. No entry claims work that has no evidence.
 - CI MSRV job now runs the full workspace with all features.
 - Added an expired-certificate handshake test and crate repository metadata.
 - `ops_after` reports `HistoryPruned` for a peer below the retained prefix.
+- Added a regression test that a reused operation id with different content is
+  ignored.
 - Added SIGKILL crash tests (uncommitted rollback, committed survival) and a
   two-process write-lock test.
 - Lamport capture saturates instead of overflowing; a maximal remote Lamport

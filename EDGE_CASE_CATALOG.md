@@ -314,6 +314,7 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 | X-16 | `reset_replication_metadata` could modify newer metadata | Forward compatibility risk | Refuses newer versions; test |
 | X-17 | A panicking resolver unwound through apply | Cleanup relied on unwinding; no typed error | `catch_unwind`, typed error, rollback test |
 | X-18 | A Lamport value at `i64::MAX` made the next local write fail | A remote operation could permanently block local writes | Capture and the counter update saturate; regression test |
+| X-19 | A reused operation id could carry a different payload | Silent confusion about which value is authoritative | First accepted payload is kept; regression test |
 
 ## How this catalog is used
 
