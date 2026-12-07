@@ -1,0 +1,24 @@
+[package]
+name = "replicord-sqlite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "SQLite change capture and apply engine for Replicord"
+
+[features]
+default = ["bundled"]
+# Compile the SQLite engine from source instead of linking a system library.
+bundled = ["rusqlite/bundled"]
+
+[dependencies]
+replicord-core.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+postcard.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+replicord-testing.workspace = true
+tempfile.workspace = true

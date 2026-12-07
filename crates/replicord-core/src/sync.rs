@@ -1,0 +1,332 @@
+use crate::error::{Error, Result};
+use crate::id::PeerId;
+use crate::op::Op;
+use crate::protocol::{Ack, Handshake, Message, OpsBatch, MAX_OPS_PER_MESSAGE, WIRE_VERSION};
+use crate::store::{ApplyReport, MessageStream, ReplicaStore};
+use crate::vv::VersionVector;
+
+/// Which side opened the connection. Both roles run the same two-phase
+/// exchange; the initiator pulls first, then pushes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Opened the connection; pulls first, then pushes.
+    Initiator,
+    /// Accepted the connection; pushes first, then pulls.
+    Responder,
+}
+
+/// Resource bounds and batching for one session.
+#[derive(Clone, Debug)]
+pub struct SyncConfig {
+    /// Largest accepted or sent frame.
+    pub max_frame_bytes: usize,
+    /// Preferred operations per batch; a hard bound still applies.
+    pub max_ops_per_batch: usize,
+    /// Upper bound on batches in one direction of one session, so a peer that
+    /// never applies anything cannot keep a session alive forever.
+    pub max_batches_per_phase: usize,
+}
+
+impl Default for SyncConfig {
+    fn default() -> Self {
+        Self {
+            max_frame_bytes: crate::protocol::DEFAULT_MAX_FRAME_BYTES,
+            max_ops_per_batch: crate::protocol::DEFAULT_MAX_OPS_PER_BATCH,
+            max_batches_per_phase: 100_000,
+        }
+    }
+}
+
+/// What one session did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncReport {
+    /// Batches sent in either phase.
+    pub batches_sent: usize,
+    /// Batches received in either phase.
+    pub batches_received: usize,
+    /// Operations sent.
+    pub ops_sent: usize,
+    /// Operations received.
+    pub ops_received: usize,
+    /// Outcome of applying received operations.
+    pub apply: ApplyReport,
+    /// True when a batch made no progress because the peer is waiting on a
+    /// dependency held by somebody else. The remaining operations stay
+    /// pending; another sync round resolves them.
+    pub stalled: bool,
+}
+
+/// Run one synchronization session and return when both peers have exchanged
+/// everything the other was missing.
+///
+/// The peer's acknowledged state is persisted only after the receiver
+/// confirmed a durable commit, so a crash between commit and acknowledgement
+/// re-sends operations instead of skipping them.
+pub fn synchronize(
+    store: &mut dyn ReplicaStore,
+    stream: &mut dyn MessageStream,
+    role: Role,
+    config: &SyncConfig,
+) -> Result<SyncReport> {
+    match run_session(store, stream, role, config) {
+        Ok(report) => Ok(report),
+        Err(error) => {
+            // Tell the peer why, so it fails fast with the same typed reason
+            // instead of blocking on a stream that will not answer.
+            let _ = send(stream, &Message::abort(&error), config);
+            Err(error)
+        }
+    }
+}
+
+fn run_session(
+    store: &mut dyn ReplicaStore,
+    stream: &mut dyn MessageStream,
+    role: Role,
+    config: &SyncConfig,
+) -> Result<SyncReport> {
+    let mut report = SyncReport::default();
+    let local = store.peer_id();
+    let fingerprint = store.schema_fingerprint();
+    let summary = store.summary()?;
+
+    let remote = match role {
+        Role::Initiator => {
+            send(stream, &Message::hello(local, fingerprint, summary), config)?;
+            let ack = match recv(stream, config)? {
+                Message::HelloAck(ack) => ack,
+                Message::Abort(abort) => return Err(remote_abort(abort)),
+                other => return Err(Error::UnexpectedMessage(other.name())),
+            };
+            check_transport_identity(stream, ack.peer_id)?;
+            let remote = negotiate(local, fingerprint, &ack)?;
+            store.record_peer_progress(remote, &ack.summary)?;
+            // Phase 1: pull everything the responder holds that we lack.
+            let received = receive_until_done(store, stream, config, &mut report)?;
+            report.apply.merge(received);
+            // Phase 2: push everything the responder lacks.
+            let sent = push(
+                store,
+                stream,
+                remote,
+                ack.summary.clone(),
+                config,
+                &mut report,
+            )?;
+            report.ops_sent += sent;
+            remote
+        }
+        Role::Responder => {
+            let hello = match recv(stream, config)? {
+                Message::Hello(hello) => hello,
+                Message::Abort(abort) => return Err(remote_abort(abort)),
+                other => return Err(Error::UnexpectedMessage(other.name())),
+            };
+            check_transport_identity(stream, hello.peer_id)?;
+            let remote = negotiate(local, fingerprint, &hello)?;
+            store.record_peer_progress(remote, &hello.summary)?;
+            send(
+                stream,
+                &Message::hello_ack(local, fingerprint, store.summary()?),
+                config,
+            )?;
+            // Phase 1: the initiator pulls; we send.
+            let sent = push(
+                store,
+                stream,
+                remote,
+                hello.summary.clone(),
+                config,
+                &mut report,
+            )?;
+            report.ops_sent += sent;
+            // Phase 2: the initiator pushes; we receive.
+            let received = receive_until_done(store, stream, config, &mut report)?;
+            report.apply.merge(received);
+            remote
+        }
+    };
+
+    // Peer progress is recorded from each handshake and each acknowledgement.
+    // Recording it again here would be stale: the peer's state after our push
+    // is only known from its last ack, which `push` already stored.
+    let _ = remote;
+    Ok(report)
+}
+
+fn check_transport_identity(stream: &dyn MessageStream, claimed: PeerId) -> Result<()> {
+    match stream.authenticated_peer() {
+        Some(proven) if proven != claimed => Err(Error::UnauthorizedPeer {
+            peer: claimed.to_hex(),
+        }),
+        _ => Ok(()),
+    }
+}
+
+fn negotiate(local: PeerId, local_fingerprint: [u8; 32], handshake: &Handshake) -> Result<PeerId> {
+    if handshake.protocol_version != WIRE_VERSION {
+        return Err(Error::IncompatibleProtocol {
+            local: WIRE_VERSION,
+            remote: handshake.protocol_version,
+        });
+    }
+    if handshake.peer_id == local {
+        return Err(Error::SelfConnection {
+            peer: local.to_hex(),
+        });
+    }
+    if handshake.schema_fingerprint != local_fingerprint {
+        return Err(Error::SchemaMismatch {
+            local: hex32(&local_fingerprint),
+            remote: hex32(&handshake.schema_fingerprint),
+        });
+    }
+    Ok(handshake.peer_id)
+}
+
+fn push(
+    store: &mut dyn ReplicaStore,
+    stream: &mut dyn MessageStream,
+    remote: PeerId,
+    initial_peer_summary: VersionVector,
+    config: &SyncConfig,
+    report: &mut SyncReport,
+) -> Result<usize> {
+    let mut peer = initial_peer_summary;
+    let mut sent_total = 0usize;
+    let mut batches = 0usize;
+    loop {
+        batches += 1;
+        if batches > config.max_batches_per_phase {
+            return Err(Error::ResourceLimit(format!(
+                "phase exceeded {} batches",
+                config.max_batches_per_phase
+            )));
+        }
+        let ops = store.ops_after(&peer, config.max_ops_per_batch.max(1))?;
+        if ops.is_empty() {
+            send(stream, &Message::Done, config)?;
+            return Ok(sent_total);
+        }
+        let ops = fit_frame(ops, config)?;
+        let count = ops.len();
+        send(stream, &Message::Ops(OpsBatch { ops }), config)?;
+        report.batches_sent += 1;
+        sent_total += count;
+
+        let ack = match recv(stream, config)? {
+            Message::Ack(ack) => ack,
+            Message::Abort(abort) => return Err(remote_abort(abort)),
+            other => return Err(Error::UnexpectedMessage(other.name())),
+        };
+        if !ack.applied.dominates(&peer) {
+            return Err(Error::InvalidOperation(
+                "peer acknowledgement regressed".into(),
+            ));
+        }
+        store.record_peer_progress(remote, &ack.applied)?;
+        if ack.applied == peer {
+            // The peer applied nothing from this batch: it is blocked on a
+            // dependency that lives on a third replica. Repeating the same
+            // batch cannot help, so end the phase and leave it pending.
+            report.stalled = true;
+            send(stream, &Message::Done, config)?;
+            return Ok(sent_total);
+        }
+        peer = ack.applied;
+    }
+}
+
+fn receive_until_done(
+    store: &mut dyn ReplicaStore,
+    stream: &mut dyn MessageStream,
+    config: &SyncConfig,
+    report: &mut SyncReport,
+) -> Result<ApplyReport> {
+    let mut total = ApplyReport::default();
+    let mut batches = 0usize;
+    loop {
+        batches += 1;
+        if batches > config.max_batches_per_phase {
+            return Err(Error::ResourceLimit(format!(
+                "phase exceeded {} batches",
+                config.max_batches_per_phase
+            )));
+        }
+        match recv(stream, config)? {
+            Message::Ops(batch) => {
+                report.batches_received += 1;
+                report.ops_received += batch.ops.len();
+                total.merge(store.apply(&batch.ops)?);
+                send(
+                    stream,
+                    &Message::Ack(Ack {
+                        applied: store.summary()?,
+                    }),
+                    config,
+                )?;
+            }
+            Message::Done => return Ok(total),
+            Message::Abort(abort) => return Err(remote_abort(abort)),
+            other => return Err(Error::UnexpectedMessage(other.name())),
+        }
+    }
+}
+
+/// Keep a batch under the peer's frame budget and the protocol's hard op cap.
+/// A single operation that cannot fit is a typed error, never a silent drop.
+fn fit_frame(mut ops: Vec<Op>, config: &SyncConfig) -> Result<Vec<Op>> {
+    if ops.len() > MAX_OPS_PER_MESSAGE {
+        ops.truncate(MAX_OPS_PER_MESSAGE);
+    }
+    let budget = config.max_frame_bytes.saturating_sub(64).max(1);
+    let mut total = 0usize;
+    let mut keep = ops.len();
+    for (index, op) in ops.iter().enumerate() {
+        total = total.saturating_add(op.approximate_size());
+        if total > budget {
+            keep = index;
+            break;
+        }
+    }
+    if keep == 0 {
+        return Err(Error::FrameTooLarge {
+            len: total,
+            max: config.max_frame_bytes,
+        });
+    }
+    ops.truncate(keep);
+    Ok(ops)
+}
+
+fn send(stream: &mut dyn MessageStream, message: &Message, config: &SyncConfig) -> Result<()> {
+    let frame = message.encode()?;
+    if frame.len() > config.max_frame_bytes {
+        return Err(Error::FrameTooLarge {
+            len: frame.len(),
+            max: config.max_frame_bytes,
+        });
+    }
+    stream.send_frame(&frame)
+}
+
+fn recv(stream: &mut dyn MessageStream, config: &SyncConfig) -> Result<Message> {
+    let frame = stream.recv_frame()?;
+    Message::decode(&frame, config.max_frame_bytes)
+}
+
+fn remote_abort(abort: crate::protocol::Abort) -> Error {
+    Error::RemoteAbort {
+        code: abort.code,
+        detail: abort.detail,
+    }
+}
+
+fn hex32(bytes: &[u8; 32]) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(64);
+    for byte in bytes {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}

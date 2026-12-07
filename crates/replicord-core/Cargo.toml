@@ -1,0 +1,16 @@
+[package]
+name = "replicord-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Replicord core: operation model, causal metadata, protocol, sync state machine"
+
+[dependencies]
+serde.workspace = true
+postcard.workspace = true
+thiserror.workspace = true
+getrandom.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

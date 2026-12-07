@@ -1,0 +1,139 @@
+# Replicord — todo
+
+Executable checklist. Governed by `AGENTS.md`; rationale in `research.md`; phase gates in `plan.md`.
+Mark an item `[x]` only with evidence (test output, command, or file present). Never mark a stub complete.
+
+**Status 2026-12-07:** Phases 1–5 are implemented; Phase 6 is largely complete.
+`cargo test --workspace --all-features` runs 102 integration/unit tests plus
+doctests, `cargo clippy --workspace --all-targets --all-features -- -D
+warnings` and `cargo doc --no-deps` are clean. Not released; the remaining
+items below are honest gaps, not stubs.
+
+## Phase 1 — Research and architecture
+
+- [x] Verify latest Rust stable (1.100.1 observed 2026-12-07) and local toolchain (1.99.1).
+- [x] Verify SQLite release history (3.55.0 observed 2026-12-07) and bundled version in `libsqlite3-sys 0.40.0` (3.54.1).
+- [x] Verify crate versions, licenses, MSRVs via crates.io API (rusqlite, loro, automerge, iroh, libp2p, quinn, rustls, tokio, postcard, serde, zstd, proptest, criterion, crypto crates).
+- [x] Study CR-SQLite README, constraints, clock/changes model; record borrow/reject decisions.
+- [x] Study SQLite session extension docs and limitations; record advisory caveat.
+- [x] Study Loro sync (version vectors, pending ops) and Automerge sync (Have/bloom, versioned messages).
+- [x] Study Iroh and libp2p transport models; decide feature-gated transport abstraction.
+- [x] Evaluate Ditto, libSQL/Turso, ElectricSQL, walship, loomabase/crdt-sync; reject with reasons.
+- [x] Produce `research.md` comparison table, dependency table, build-vs-adopt recommendation, risks, open questions.
+- [x] Produce `plan.md` with invariants, layout, data model, wire protocol, phase gates, version matrix, decision log.
+- [x] Produce `AGENTS.md` with research/reproduce workflow, code-quality and version-support rules.
+- [x] Produce `todo.md` with checkboxes.
+- [x] Revision pass: deep source study of CR-SQLite table/column CRDTs and networking caveats, Loro VV/frontiers/pending ops and "when not to rely on CRDTs", Automerge sync protocol, Iroh/libp2p transport boundaries.
+- [x] Verify rustls 0.23.48 source maps `SignatureScheme::ED25519` to webpki and supports mandatory pinned client certificates; verify `rcgen 0.14.12` availability and license.
+- [x] Confirm decisions: MSRV 1.89 core/sqlite with iroh 1.91-gated; MIT-only license; desktop/server platforms only for first release.
+- [x] Resolve echo amplification gap: SQLite trigger schema rules rule out TEMP guard tables; use connection-scoped UDF guard; document connection requirement.
+- [x] Source-level study: CR-SQLite triggers/merge/causal length, Loro pending-change queue, Automerge sync deadlock/reset logic, rusqlite session scoping, Iroh ALPN compatibility; record file:line evidence in `research.md` §10.
+- [x] Map the user's tailoring app as one example consumer only; core crate stays schema-agnostic and central-service-free (`research.md` §11).
+- [ ] Final review: confirm no app-specific tables, fields, or business rules leaked into the core design; reliability for arbitrary schemas is the release bar.
+- [ ] Get user answers on remaining open questions in `research.md` §8 (platforms, CRDT types, at-rest encryption, schema input).
+- [ ] Review and approve revised architecture in `plan.md` before writing Phase 2 code.
+
+## Phase 2 — Minimal working replication
+
+- [x] Create workspace `Cargo.toml` and the five crates.
+- [x] Set `rust-version` (MSRV 1.89), MIT-only `LICENSE`, README.
+- [x] Typed error enum and `Result` aliases; peer input never panics.
+- [x] Metadata schema with explicit version and forward migration.
+- [x] Connection-scoped `replicord_capture_enabled()` / encode functions.
+- [x] Trigger installation for INSERT/UPDATE/DELETE, guarded by capture.
+- [x] Apply-path echo suppression by flipping the connection-local flag.
+- [x] Tests: remote apply emits no local op; PK change is delete+insert; `col = col` is silent.
+- [x] Counter allocation `(peer_id, counter)`, persisted in the transaction.
+- [x] `register_table` with PK/schema validation and unsupported-shape detection.
+- [x] Incremental export ("changes since version X") with bulk dependency loading.
+- [x] In-memory test transport.
+- [x] Validation, dedupe, idempotent apply, pending buffer, contiguous prefixes.
+- [x] Sync loop: hello -> summary -> batch -> durable apply -> ack, plus abort frames.
+- [x] Rollback leaves no log rows.
+- [x] Tests: two peers, three peers (relay), reconnection/catch-up, duplicate delivery, out-of-order buffering, large bounded batches.
+- [x] Test: crash between apply commit and ACK does not advance the sender cursor.
+- [x] `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` all green.
+
+## Phase 2 hardening
+
+- [x] Bounded pending buffer and origin count; typed resource-limit errors.
+- [x] Frame and batch byte budgets; no over-limit encoding.
+- [x] `BEGIN IMMEDIATE` apply transactions; nested-transaction rejection.
+- [x] Forged-identity, unknown-table, and PK-update rejections tested.
+- [x] Crash-after-commit-before-ACK recovery test.
+- [x] Pending buffer survives restart; metadata newer-version rejection; identity pinning; schema drift on open.
+- [x] Storage classes (NULL/INTEGER/REAL/TEXT/BLOB), WITHOUT ROWID, composite PK, generated columns, multi-row statements tested.
+- [x] Hostile-frame fuzzing with proptest (no panics).
+- [x] Capture ~18.6k rows/s, export ~617k ops/s, apply ~19.5k ops/s; method and hardware recorded in `docs/performance.md`.
+- [x] `INSERT OR REPLACE` support behind `recursive_triggers`, with a test.
+- [x] Limitations and architecture documented.
+
+## Phase 3 — Conflict resolution
+
+- [x] Deterministic LWW with `(lamport, peer_id, counter)` tie-break, opt-in per table/column.
+- [x] Lamport derived from the applied clock; no clock-based causality.
+- [x] Per-column independent resolution (concurrent updates to different columns both survive).
+- [x] Custom resolver trait with deterministic contract and named registry.
+- [x] Presence LWW for insert/delete; delete beats concurrent update; reinsert after delete works.
+- [x] ReportOnly remains the default; conflicts persisted with reasons.
+- [x] Policy is part of the schema fingerprint; mismatched peers refuse to sync.
+- [x] Metadata v1 -> v2 migration tested from a real old-schema fixture.
+- [x] Property tests: shuffled LWW delivery is order-independent; report-only convergence for disjoint writers.
+- [x] Tests: same-column tie, different columns, concurrent inserts, delete vs update, reinsert, custom resolver, policy mismatch.
+- [x] fmt/clippy/tests green.
+
+## Phase 4 — Networking and security
+
+- [x] `MessageStream` trait: framed send/receive, bounded frames, optional proven identity.
+- [x] Self-signed Ed25519 certificates with `rcgen`; certificate hash as peer identity.
+- [x] TCP + rustls mutual TLS with pinned certificates, ALPN `replicord/1`, handshake and I/O timeouts.
+- [x] Peer allowlist: certificates outside the pinned set are rejected during the handshake.
+- [x] Protocol identity must equal the transport-proven identity.
+- [x] Framed, versioned envelope: magic, wire version, message type, size limit.
+- [x] All peer bytes validated before any transaction; typed errors.
+- [x] Schema fingerprint and protocol negotiation with typed incompatibility errors.
+- [x] Tests: unauthorized client, untrusted server, identity mismatch, malformed/oversized/truncated frames, future protocol/envelope versions, self-connection.
+- [x] Hostile-frame proptest fuzzing.
+- [ ] Optional QUIC (`quinn`) / Iroh / libp2p transports. Deferred: `docs/transports.md` explains the boundary; no runtime is added to the default build.
+
+## Phase 5 — Production hardening
+
+- [x] Crash injection between apply commit and ACK; recovery verified.
+- [x] `BEGIN IMMEDIATE` apply transactions and nested-transaction rejection.
+- [x] Database restored from backup: clock/log regression detected on open.
+- [x] `reset_replication_metadata()` recovery path, tested end to end.
+- [x] Peer-aware GC: prunes only below the minimum acknowledged prefix, keeps newest ops and LWW winners.
+- [x] Test: history pruning keeps winners, preserves user data, and later syncs still work.
+- [x] Peer progress recorded from acknowledgements only (regression fixed and tested).
+- [x] Corrupted metadata (truncated log, clock ahead) yields typed errors, never silent repair.
+- [x] Metadata v1 -> v2 migration from a real old-schema fixture.
+- [x] Bounded pending, origins, dependencies, values, rows, frames, and batches.
+- [x] System SQLite build (`--no-default-features`) compiles; runtime guard requires SQLite >= 3.45.0.
+- [x] Criterion-style measurement with hardware, command, and medians in `docs/performance.md`.
+- [x] `cargo deny` configuration and license CI job.
+- [ ] Old-peer <-> new-peer synchronization fixture. Requires a published previous protocol version; none exists yet.
+- [ ] Verify the Rust and SQLite version matrix locally (only Rust 1.99.1 + bundled SQLite 3.54.1 available here; the system-SQLite build compiled, but its runtime version was not exercised).
+- [ ] True power-loss testing (the crash test simulates process failure, not storage loss).
+
+## Phase 6 — Public release
+
+- [x] README with status, guarantees, quick start, and limits.
+- [x] `docs/architecture.md`, `protocol.md`, `conflicts.md`, `security.md`, `transports.md`, `recovery.md`, `limitations.md`, `performance.md`.
+- [x] Three runnable examples: two peers, offline reconnection, custom conflict resolution.
+- [x] CI: fmt, clippy (all features), tests (default and all features), MSRV check, license check.
+- [x] CHANGELOG with scope and upgrade notes.
+- [x] `cargo doc --no-deps` clean; `missing_docs` warning enabled and satisfied across the workspace.
+- [ ] Publish to crates.io after an external review; not claimed production-ready.
+- [ ] Release checklist: version bump, tag, semver check, docs deploy.
+
+## Standing checklist (every task)
+
+- [ ] Research primary sources before deciding; cite URLs and observation date.
+- [ ] Write failing test/reproducer and confirm failure before fixing.
+- [ ] Implement smallest correct change; handle edge cases explicitly.
+- [ ] Run `cargo test`, `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`; record commands and results.
+- [ ] Update docs/changelog when behavior or compatibility changes.
+- [ ] Report: implemented, files touched, tests run, limitations, risks, next steps.
+- [ ] Verify latest and recent toolchain/SQLite/peer-version compatibility where applicable.
+- [ ] Never put todo numbers, checklist references, or completion notes in source code; mark progress only in `todo.md`.
+- [ ] Keep code and comments human and professional; no AI-slop phrasing, filler, emoji, or obvious restatement.

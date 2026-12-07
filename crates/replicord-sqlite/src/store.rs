@@ -1,0 +1,1714 @@
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use replicord_core::{
+    ApplyReport, Change, ChangeKind, Op, OpId, PeerId, ReplicaStore, Result as CoreResult,
+    SqlValue, VersionVector,
+};
+use rusqlite::types::Value;
+use rusqlite::{Connection, ErrorCode, OptionalExtension};
+
+use crate::capture;
+use crate::error::{Error, Result};
+use crate::meta::{self, TableMeta, TableRegistry};
+use crate::policy::{
+    ConflictPolicy, Resolution, ResolveContext, Resolver, ResolverRegistry, TablePolicy,
+};
+use crate::schema;
+use crate::values;
+
+/// How strongly a commit must be flushed before it is acknowledged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Synchronous {
+    /// Leave the application's `PRAGMA synchronous` untouched.
+    AppDefault,
+    /// `PRAGMA synchronous = FULL`: acknowledged commits survive power loss.
+    Full,
+}
+
+/// How a replica is opened.
+#[derive(Clone, Debug)]
+pub struct ReplicaConfig {
+    /// Stable identity of this replica. Must match the database on reopen.
+    pub peer_id: PeerId,
+    /// Commit durability.
+    pub synchronous: Synchronous,
+    /// How long to wait for a write lock.
+    pub busy_timeout: Duration,
+    /// Ceiling on operations parked because a dependency is missing.
+    pub max_pending_ops: usize,
+    /// Enable SQLite recursive triggers on this connection.
+    ///
+    /// Required for `INSERT OR REPLACE` to emit the implicit delete to the
+    /// capture triggers. Off by default because it also changes how
+    /// application-defined triggers interact.
+    pub recursive_triggers: bool,
+}
+
+impl ReplicaConfig {
+    /// Defaults: full durability, 5 s busy timeout, bounded pending, no
+    /// recursive triggers.
+    pub fn new(peer_id: PeerId) -> Self {
+        Self {
+            peer_id,
+            synchronous: Synchronous::Full,
+            busy_timeout: Duration::from_secs(5),
+            max_pending_ops: 100_000,
+            recursive_triggers: false,
+        }
+    }
+}
+
+/// A SQLite database managed by Replicord.
+///
+/// All writes to replicated tables must go through this connection (or a
+/// connection with the capture functions registered), because the capture
+/// triggers call a connection-scoped function.
+pub struct Replica {
+    conn: Connection,
+    peer_id: PeerId,
+    capture: Arc<AtomicBool>,
+    tables: TableRegistry,
+    fingerprint: [u8; 32],
+    max_pending_ops: usize,
+    resolvers: ResolverRegistry,
+}
+
+impl std::fmt::Debug for Replica {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Replica")
+            .field("peer_id", &self.peer_id)
+            .field("tables", &self.tables.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Replica {
+    /// Open or create a database and prepare it for replication.
+    pub fn open(path: impl AsRef<Path>, config: ReplicaConfig) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        Self::from_connection(conn, config)
+    }
+
+    /// Open a database whose registered tables changed on purpose, so they can
+    /// be registered again with their new shape.
+    ///
+    /// This skips the schema-drift check only. Every other integrity check and
+    /// migration still runs. Call `register_table_migrated` for the changed
+    /// tables before writing to them.
+    pub fn open_for_migration(path: impl AsRef<Path>, config: ReplicaConfig) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        Self::from_connection_inner(conn, config, false)
+    }
+
+    /// Open a private in-memory database.
+    pub fn open_in_memory(config: ReplicaConfig) -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        Self::from_connection(conn, config)
+    }
+
+    /// Adopt an existing connection. The connection is used for all
+    /// replication and must not have an open transaction.
+    pub fn from_connection(conn: Connection, config: ReplicaConfig) -> Result<Self> {
+        Self::from_connection_inner(conn, config, true)
+    }
+
+    fn from_connection_inner(
+        conn: Connection,
+        config: ReplicaConfig,
+        verify_schema: bool,
+    ) -> Result<Self> {
+        check_sqlite_version()?;
+        conn.busy_timeout(config.busy_timeout)?;
+        conn.set_prepared_statement_cache_capacity(32);
+        if config.synchronous == Synchronous::Full {
+            conn.pragma_update(None, "synchronous", "FULL")?;
+        }
+        if config.recursive_triggers {
+            conn.pragma_update(None, "recursive_triggers", true)?;
+        }
+        schema::initialize(&conn, config.peer_id)?;
+
+        let capture = Arc::new(AtomicBool::new(true));
+        capture::register_functions(&conn, Arc::clone(&capture))?;
+
+        schema::verify_clock_against_log(&conn)?;
+        let tables = meta::load_tables(&conn)?;
+        if verify_schema {
+            meta::verify_registered_tables(&conn, &tables)?;
+        }
+        schema::ensure_winner_index(
+            &conn,
+            tables.values().any(|meta| policy_is_resolved(&meta.policy)),
+        )?;
+        let fingerprint = schema::global_fingerprint(&tables)?;
+
+        Ok(Self {
+            conn,
+            peer_id: config.peer_id,
+            capture,
+            tables,
+            fingerprint,
+            max_pending_ops: config.max_pending_ops,
+            resolvers: ResolverRegistry::new(),
+        })
+    }
+
+    /// The connection that owns the capture functions and triggers.
+    pub fn connection(&self) -> &Connection {
+        &self.conn
+    }
+
+    /// This replica's configured identity.
+    pub fn peer_id(&self) -> PeerId {
+        self.peer_id
+    }
+
+    /// Fingerprint of registered table shapes and policies.
+    pub fn schema_fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+
+    /// Registered tables and their definitions.
+    pub fn registered_tables(&self) -> impl Iterator<Item = &TableMeta> {
+        self.tables.values()
+    }
+
+    /// Register a table for capture and replication with the report-only
+    /// policy, or keep the policy it was already registered with.
+    ///
+    /// The table must already exist and have a non-null primary key. Calling
+    /// this again with an unchanged definition reinstalls the triggers.
+    pub fn register_table(&mut self, table: &str) -> Result<TableMeta> {
+        let policy = self
+            .tables
+            .get(table)
+            .map(|meta| meta.policy.clone())
+            .unwrap_or_default();
+        self.register_table_with_policy(table, policy)
+    }
+
+    /// Register a table and choose how concurrent writes are resolved.
+    ///
+    /// The policy is part of the replicated schema contract: peers whose
+    /// policies differ refuse to synchronize. Changing a policy after data has
+    /// been exchanged does not retroactively resolve recorded conflicts.
+    pub fn register_table_with_policy(
+        &mut self,
+        table: &str,
+        policy: TablePolicy,
+    ) -> Result<TableMeta> {
+        let mut inspected = meta::inspect_table(&self.conn, table)?;
+        if let Some(existing) = self.tables.get(table) {
+            if existing.fingerprint != inspected.fingerprint {
+                return Err(Error::SchemaDrift {
+                    table: table.to_owned(),
+                });
+            }
+        }
+        for column in policy.columns.keys() {
+            if inspected.column_index(column).is_none() {
+                return Err(Error::UnsupportedTable {
+                    table: table.to_owned(),
+                    reason: format!("policy names unknown column `{column}`"),
+                });
+            }
+        }
+        for choice in std::iter::once(&policy.default).chain(policy.columns.values()) {
+            if let ConflictPolicy::Custom(name) = choice {
+                if !self.resolvers.contains_key(name) {
+                    return Err(Error::UnknownResolver(name.clone()));
+                }
+            }
+        }
+        inspected.policy = policy;
+
+        let tx = ImmediateTx::begin(&self.conn)?;
+        meta::save_table(tx.conn, &inspected)?;
+        capture::install_triggers(tx.conn, &inspected)?;
+        tx.commit()?;
+
+        self.tables.insert(table.to_owned(), inspected.clone());
+        schema::ensure_winner_index(
+            &self.conn,
+            self.tables
+                .values()
+                .any(|meta| policy_is_resolved(&meta.policy)),
+        )?;
+        self.fingerprint = schema::global_fingerprint(&self.tables)?;
+        Ok(inspected)
+    }
+
+    /// Replace the stored definition of a table whose shape changed.
+    ///
+    /// The explicit migration counterpart of `register_table`. Old operations
+    /// that reference removed columns will fail validation on peers; migrate
+    /// every replica and expect the schema fingerprint to change.
+    pub fn register_table_migrated(
+        &mut self,
+        table: &str,
+        policy: TablePolicy,
+    ) -> Result<TableMeta> {
+        let mut inspected = meta::inspect_table(&self.conn, table)?;
+        for column in policy.columns.keys() {
+            if inspected.column_index(column).is_none() {
+                return Err(Error::UnsupportedTable {
+                    table: table.to_owned(),
+                    reason: format!("policy names unknown column `{column}`"),
+                });
+            }
+        }
+        for choice in std::iter::once(&policy.default).chain(policy.columns.values()) {
+            if let ConflictPolicy::Custom(name) = choice {
+                if !self.resolvers.contains_key(name) {
+                    return Err(Error::UnknownResolver(name.clone()));
+                }
+            }
+        }
+        inspected.policy = policy;
+
+        let tx = ImmediateTx::begin(&self.conn)?;
+        meta::save_table(tx.conn, &inspected)?;
+        capture::install_triggers(tx.conn, &inspected)?;
+        tx.commit()?;
+
+        self.tables.insert(table.to_owned(), inspected.clone());
+        schema::ensure_winner_index(
+            &self.conn,
+            self.tables
+                .values()
+                .any(|meta| policy_is_resolved(&meta.policy)),
+        )?;
+        self.fingerprint = schema::global_fingerprint(&self.tables)?;
+        Ok(inspected)
+    }
+
+    /// Register a named resolver used by `ConflictPolicy::Custom`.
+    ///
+    /// Resolvers must be deterministic. The registry is not persisted; it must
+    /// be rebuilt after opening the database.
+    pub fn register_resolver(&mut self, name: &str, resolver: Arc<dyn Resolver>) {
+        self.resolvers.insert(name.to_owned(), resolver);
+    }
+
+    /// Highest local counter in use; the next local operation uses +1.
+    pub fn local_counter(&self) -> Result<u64> {
+        let applied: i64 = self.conn.query_row(
+            "SELECT applied FROM _replicord_clock WHERE origin_id = ?1",
+            [self.peer_id.as_bytes().as_slice()],
+            |row| row.get(0),
+        )?;
+        u64::try_from(applied).map_err(|_| Error::CorruptMetadata("negative local counter".into()))
+    }
+
+    /// Operations parked on a missing dependency.
+    pub fn pending_count(&self) -> Result<usize> {
+        let count: i64 =
+            self.conn
+                .query_row("SELECT count(*) FROM _replicord_pending", [], |row| {
+                    row.get(0)
+                })?;
+        Ok(count as usize)
+    }
+
+    /// Total operations in the log, local and remote.
+    pub fn op_count(&self) -> Result<usize> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT count(*) FROM _replicord_ops", [], |row| row.get(0))?;
+        Ok(count as usize)
+    }
+
+    /// Conflicts persisted for application inspection, oldest first.
+    pub fn conflicts(&self) -> Result<Vec<ConflictRecord>> {
+        let mut statement = self.conn.prepare(
+            "SELECT id, op_origin, op_counter, table_name, pk, column_name, reason
+             FROM _replicord_conflicts ORDER BY id",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, Vec<u8>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, String>(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        rows.into_iter()
+            .map(|(id, origin, counter, table, pk, column, reason)| {
+                Ok(ConflictRecord {
+                    id,
+                    op_id: OpId::new(
+                        schema::decode_peer_id(&origin)?,
+                        u64::try_from(counter)
+                            .map_err(|_| Error::CorruptMetadata("negative op counter".into()))?,
+                    ),
+                    table,
+                    pk: values::decode_row(&pk)?,
+                    column,
+                    reason,
+                })
+            })
+            .collect()
+    }
+
+    /// Mark one persisted conflict as handled by the application.
+    pub fn dismiss_conflict(&self, id: i64) -> Result<bool> {
+        let deleted = self
+            .conn
+            .execute("DELETE FROM _replicord_conflicts WHERE id = ?1", [id])?;
+        Ok(deleted > 0)
+    }
+
+    /// Remove every persisted conflict. Returns how many were removed.
+    pub fn clear_conflicts(&self) -> Result<usize> {
+        let deleted = self.conn.execute("DELETE FROM _replicord_conflicts", [])?;
+        Ok(deleted)
+    }
+
+    /// Everything this replica holds, as a contiguous prefix per origin.
+    pub fn summary(&self) -> Result<VersionVector> {
+        read_clock(&self.conn)
+    }
+
+    /// Incremental export: operations this replica holds that `peer` does not.
+    pub fn ops_after(&self, peer: &VersionVector, limit: usize) -> Result<Vec<Op>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let clock = read_clock(&self.conn)?;
+        let deficits: Vec<(PeerId, u64)> = clock
+            .iter()
+            .filter(|(origin, applied)| **applied > peer.get(origin))
+            .map(|(origin, applied)| (*origin, *applied))
+            .collect();
+        if deficits.is_empty() {
+            return Ok(Vec::new());
+        }
+        let per_origin = (limit / deficits.len()).max(1);
+
+        let mut result = Vec::new();
+        for (origin, applied) in deficits {
+            if result.len() >= limit {
+                break;
+            }
+            let from = peer.get(&origin);
+            let take = (limit - result.len()).min(per_origin);
+            let mut statement = self.conn.prepare(
+                "SELECT counter, lamport, table_name, pk, kind, column_name, before_val, after_val
+                 FROM _replicord_ops
+                 WHERE origin_id = ?1 AND counter > ?2 AND counter <= ?3
+                 ORDER BY counter LIMIT ?4",
+            )?;
+            let rows = statement
+                .query_map(
+                    rusqlite::params![
+                        origin.as_bytes().as_slice(),
+                        counter_to_i64(from)?,
+                        counter_to_i64(applied)?,
+                        take as i64
+                    ],
+                    |row| {
+                        Ok((
+                            row.get::<_, i64>(0)?,
+                            row.get::<_, i64>(1)?,
+                            row.get::<_, String>(2)?,
+                            row.get::<_, Vec<u8>>(3)?,
+                            row.get::<_, i64>(4)?,
+                            row.get::<_, Option<String>>(5)?,
+                            row.get::<_, Option<Vec<u8>>>(6)?,
+                            row.get::<_, Option<Vec<u8>>>(7)?,
+                        ))
+                    },
+                )?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let to = applied.min(from.saturating_add(take as u64));
+            let mut deps = read_deps_range(&self.conn, &origin, from, to)?;
+            for (counter, lamport, table, pk, kind, column, before, after) in rows {
+                let counter = u64::try_from(counter)
+                    .map_err(|_| Error::CorruptMetadata("negative op counter".into()))?;
+                let lamport = u64::try_from(lamport)
+                    .map_err(|_| Error::CorruptMetadata("negative lamport".into()))?;
+                let kind = ChangeKind::from_code(kind)
+                    .ok_or_else(|| Error::CorruptMetadata(format!("unknown change kind {kind}")))?;
+                result.push(Op {
+                    id: OpId::new(origin, counter),
+                    deps: deps.remove(&counter).unwrap_or_default(),
+                    lamport,
+                    table,
+                    pk: values::decode_row(&pk)?,
+                    change: match kind {
+                        ChangeKind::Insert => Change::Insert {
+                            row: values::decode_row(after.as_deref().ok_or_else(|| {
+                                Error::CorruptMetadata("insert op without row".into())
+                            })?)?,
+                        },
+                        ChangeKind::Delete => Change::Delete {
+                            row: values::decode_row(before.as_deref().ok_or_else(|| {
+                                Error::CorruptMetadata("delete op without row".into())
+                            })?)?,
+                        },
+                        ChangeKind::Update => Change::Update {
+                            column: column.ok_or_else(|| {
+                                Error::CorruptMetadata("update op without column".into())
+                            })?,
+                            before: values::decode_value(before.as_deref().ok_or_else(|| {
+                                Error::CorruptMetadata("update op without before value".into())
+                            })?)?,
+                            after: values::decode_value(after.as_deref().ok_or_else(|| {
+                                Error::CorruptMetadata("update op without after value".into())
+                            })?)?,
+                        },
+                    },
+                });
+            }
+        }
+        Ok(result)
+    }
+
+    /// Store what a peer reported holding. Used for pruning safety.
+    pub fn record_peer_progress(&self, peer: PeerId, applied: &VersionVector) -> Result<()> {
+        let encoded = postcard::to_allocvec(applied)?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or(0);
+        self.conn.execute(
+            "INSERT INTO _replicord_peers(peer_id, applied, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(peer_id) DO UPDATE SET applied = excluded.applied, updated_at = excluded.updated_at",
+            rusqlite::params![peer.as_bytes().as_slice(), encoded, now],
+        )?;
+        Ok(())
+    }
+
+    /// Last acknowledged prefix reported by a peer.
+    pub fn peer_progress(&self, peer: PeerId) -> Result<Option<VersionVector>> {
+        let encoded: Option<Vec<u8>> = self
+            .conn
+            .query_row(
+                "SELECT applied FROM _replicord_peers WHERE peer_id = ?1",
+                [peer.as_bytes().as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        encoded
+            .map(|bytes| {
+                postcard::from_bytes::<VersionVector>(&bytes).map_err(|error| {
+                    Error::CorruptMetadata(format!("peer progress vector: {error}"))
+                })
+            })
+            .transpose()
+    }
+
+    /// How many peers have reported an acknowledged prefix.
+    pub fn peer_count(&self) -> Result<usize> {
+        let count: i64 =
+            self.conn
+                .query_row("SELECT count(*) FROM _replicord_peers", [], |row| {
+                    row.get(0)
+                })?;
+        Ok(count as usize)
+    }
+
+    /// Delete operation history that every known peer has already applied.
+    ///
+    /// Pruning is conservative: it does nothing if no peer has reported
+    /// progress, never deletes the newest `min_retained_per_origin` operations
+    /// of an origin, and keeps the winning operation for every row and column
+    /// of tables that use a resolved (LWW or custom) policy, because those
+    /// operations are needed to decide future conflicts.
+    pub fn prune_history(&self, policy: &PrunePolicy) -> Result<PruneReport> {
+        let retain = policy.min_retained_per_origin.max(1);
+        let peers = self.known_peer_progress()?;
+        if peers.is_empty() {
+            return Ok(PruneReport::default());
+        }
+        let clock = read_clock(&self.conn)?;
+        if clock.is_empty() {
+            return Ok(PruneReport::default());
+        }
+
+        let tx = ImmediateTx::begin(&self.conn)?;
+        let before: i64 = tx
+            .conn
+            .query_row("SELECT count(*) FROM _replicord_ops", [], |row| row.get(0))?;
+
+        let lww_tables: Vec<&str> = self
+            .tables
+            .values()
+            .filter(|meta| policy_is_resolved(&meta.policy))
+            .map(|meta| meta.name.as_str())
+            .collect();
+
+        tx.conn
+            .execute_batch("DROP TABLE IF EXISTS temp._replicord_keep")?;
+        tx.conn.execute_batch(
+            "CREATE TEMP TABLE _replicord_keep(
+                 origin_id BLOB NOT NULL,
+                 counter   INTEGER NOT NULL,
+                 PRIMARY KEY (origin_id, counter)
+             )",
+        )?;
+        if !lww_tables.is_empty() {
+            let names = lww_tables
+                .iter()
+                .map(|name| capture::quote_literal_for_sql(name))
+                .collect::<Vec<_>>()
+                .join(", ");
+            // Presence winners (insert/delete) and per-column winners are the
+            // only operations future conflict decisions can reference.
+            tx.conn.execute_batch(&format!(
+                "INSERT OR IGNORE INTO temp._replicord_keep
+                 SELECT origin_id, counter FROM (
+                     SELECT origin_id, counter,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY table_name, pk
+                                ORDER BY lamport DESC, origin_id DESC, counter DESC
+                            ) AS rank
+                     FROM _replicord_ops
+                     WHERE kind IN (1, 3) AND table_name IN ({names})
+                 ) WHERE rank = 1;
+                 INSERT OR IGNORE INTO temp._replicord_keep
+                 SELECT origin_id, counter FROM (
+                     SELECT origin_id, counter,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY table_name, pk, column_name
+                                ORDER BY lamport DESC, origin_id DESC, counter DESC
+                            ) AS rank
+                     FROM _replicord_ops
+                     WHERE kind = 2 AND table_name IN ({names})
+                 ) WHERE rank = 1;"
+            ))?;
+        }
+
+        for (origin, applied) in clock.iter() {
+            let mut safe = *applied;
+            for (_, progress) in &peers {
+                safe = safe.min(progress.get(origin));
+            }
+            let threshold = safe.min(applied.saturating_sub(retain));
+            if threshold == 0 {
+                continue;
+            }
+            tx.conn.execute(
+                "DELETE FROM _replicord_ops
+                 WHERE origin_id = ?1 AND counter <= ?2
+                   AND NOT EXISTS (
+                       SELECT 1 FROM temp._replicord_keep k
+                       WHERE k.origin_id = _replicord_ops.origin_id
+                         AND k.counter = _replicord_ops.counter
+                   )",
+                rusqlite::params![origin.as_bytes().as_slice(), counter_to_i64(threshold)?],
+            )?;
+        }
+
+        tx.conn.execute(
+            "DELETE FROM _replicord_op_deps
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM _replicord_ops o
+                 WHERE o.origin_id = _replicord_op_deps.origin_id
+                   AND o.counter = _replicord_op_deps.counter
+             )",
+            [],
+        )?;
+        tx.conn
+            .execute_batch("DROP TABLE IF EXISTS temp._replicord_keep")?;
+
+        let after: i64 = tx
+            .conn
+            .query_row("SELECT count(*) FROM _replicord_ops", [], |row| row.get(0))?;
+        tx.commit()?;
+        Ok(PruneReport {
+            deleted_ops: (before - after).max(0) as usize,
+            retained_ops: after.max(0) as usize,
+        })
+    }
+
+    fn known_peer_progress(&self) -> Result<Vec<(PeerId, VersionVector)>> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT peer_id, applied FROM _replicord_peers")?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, Vec<u8>>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(peer, applied)| {
+                let peer = schema::decode_peer_id(&peer)?;
+                let applied = postcard::from_bytes::<VersionVector>(&applied)
+                    .map_err(|error| Error::CorruptMetadata(format!("peer progress: {error}")))?;
+                Ok((peer, applied))
+            })
+            .collect()
+    }
+
+    /// Validate and apply a batch atomically. Safe to call with duplicates and
+    /// with operations whose dependencies have not arrived yet.
+    pub fn apply_ops(&self, ops: &[Op]) -> Result<ApplyReport> {
+        if ops.is_empty() {
+            return Ok(ApplyReport::default());
+        }
+        if ops.len() > replicord_core::MAX_OPS_PER_MESSAGE {
+            return Err(Error::ResourceLimit(format!(
+                "batch has {} operations, limit is {}",
+                ops.len(),
+                replicord_core::MAX_OPS_PER_MESSAGE
+            )));
+        }
+        let tx = ImmediateTx::begin(&self.conn)?;
+        let capture_guard = CaptureOff::new(Arc::clone(&self.capture));
+        let mut clock = read_clock(tx.conn)?;
+        let mut report = ApplyReport::default();
+
+        for op in ops {
+            self.consider(tx.conn, op, &mut clock, &mut report)?;
+        }
+        self.drain_pending(tx.conn, &mut clock, &mut report)?;
+
+        // Durability only needs the final prefix per origin for this commit;
+        // intermediate values were evaluated in memory.
+        persist_clock(tx.conn, &clock)?;
+        tx.commit()?;
+        drop(capture_guard);
+        Ok(report)
+    }
+
+    fn consider(
+        &self,
+        conn: &Connection,
+        op: &Op,
+        clock: &mut VersionVector,
+        report: &mut ApplyReport,
+    ) -> Result<()> {
+        op.validate().map_err(|error| Error::InvalidOperation {
+            op: op.id.to_string(),
+            table: op.table.clone(),
+            reason: error.to_string(),
+        })?;
+        ensure_counter_fits(op.id.counter)?;
+
+        let held = clock.get(&op.id.origin);
+        if op.id.origin == self.peer_id && op.id.counter > held {
+            return Err(Error::InvalidOperation {
+                op: op.id.to_string(),
+                table: op.table.clone(),
+                reason: "operation claims this replica's identity".into(),
+            });
+        }
+        if op.id.counter <= held {
+            report.duplicates += 1;
+            return Ok(());
+        }
+        if !deps_satisfied(&op.deps, clock) {
+            if pending_contains(conn, op.id)? {
+                report.duplicates += 1;
+            } else {
+                let pending: i64 =
+                    conn.query_row("SELECT count(*) FROM _replicord_pending", [], |row| {
+                        row.get(0)
+                    })?;
+                if pending as usize >= self.max_pending_ops {
+                    return Err(Error::ResourceLimit(format!(
+                        "{} parked operations reached the configured maximum of {}",
+                        pending, self.max_pending_ops
+                    )));
+                }
+                store_pending(conn, op)?;
+                report.buffered += 1;
+            }
+            return Ok(());
+        }
+        self.apply_ready(conn, op, clock, report)
+    }
+
+    fn apply_ready(
+        &self,
+        conn: &Connection,
+        op: &Op,
+        clock: &mut VersionVector,
+        report: &mut ApplyReport,
+    ) -> Result<()> {
+        let expected = clock.get(&op.id.origin) + 1;
+        if op.id.counter != expected {
+            return Err(Error::InvalidOperation {
+                op: op.id.to_string(),
+                table: op.table.clone(),
+                reason: format!("expected counter {expected}, got {}", op.id.counter),
+            });
+        }
+        if clock.get(&op.id.origin) == 0 && clock.len() >= replicord_core::MAX_SUMMARY_ENTRIES {
+            return Err(Error::ResourceLimit(format!(
+                "more than {} origin peers",
+                replicord_core::MAX_SUMMARY_ENTRIES
+            )));
+        }
+        let meta = self
+            .tables
+            .get(&op.table)
+            .ok_or_else(|| Error::TableNotRegistered {
+                table: op.table.clone(),
+            })?;
+        validate_for_table(op, meta)?;
+
+        let outcome = self.write_change(conn, op, meta)?;
+        log_op(conn, op, outcome.status())?;
+        if let Outcome::Conflict(reason) = &outcome {
+            record_conflict(conn, op, meta, reason)?;
+            report.conflicts += 1;
+        }
+        if matches!(outcome, Outcome::Superseded) {
+            report.superseded += 1;
+        }
+
+        clock.observe(op.id.origin, op.id.counter);
+        report.applied += 1;
+        Ok(())
+    }
+
+    fn write_change(&self, conn: &Connection, op: &Op, meta: &TableMeta) -> Result<Outcome> {
+        match &op.change {
+            Change::Insert { row } => match &meta.policy.default {
+                ConflictPolicy::ReportOnly => self.report_only_insert(conn, meta, row),
+                // Presence conflicts have no single column on which a custom
+                // resolver could decide, so custom tables use the same
+                // deterministic rule as LWW for insert/delete.
+                ConflictPolicy::Lww | ConflictPolicy::Custom(_) => {
+                    self.lww_insert(conn, op, meta, row)
+                }
+            },
+            Change::Delete { .. } => match &meta.policy.default {
+                ConflictPolicy::ReportOnly => self.report_only_delete(conn, op, meta),
+                ConflictPolicy::Lww | ConflictPolicy::Custom(_) => self.lww_delete(conn, op, meta),
+            },
+            Change::Update {
+                column,
+                before,
+                after,
+            } => match meta.policy.for_column(column).clone() {
+                ConflictPolicy::ReportOnly => {
+                    self.report_only_update(conn, op, meta, column, before, after)
+                }
+                ConflictPolicy::Lww => self.lww_update(conn, op, meta, column, after),
+                ConflictPolicy::Custom(name) => {
+                    self.custom_update(conn, op, meta, column, after, &name)
+                }
+            },
+        }
+    }
+
+    fn report_only_insert(
+        &self,
+        conn: &Connection,
+        meta: &TableMeta,
+        row: &[SqlValue],
+    ) -> Result<Outcome> {
+        match insert_row(conn, meta, row) {
+            Ok(()) => Ok(Outcome::Applied),
+            Err(Error::Sqlite(error)) if is_constraint_violation(&error) => {
+                Ok(Outcome::Conflict(format!("constraint violation: {error}")))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn report_only_update(
+        &self,
+        conn: &Connection,
+        op: &Op,
+        meta: &TableMeta,
+        column: &str,
+        before: &SqlValue,
+        after: &SqlValue,
+    ) -> Result<Outcome> {
+        // Conditional update: a single statement covers the common case, and
+        // the before-value comparison is null-safe (`IS`).
+        let sql = format!(
+            "UPDATE {} SET {} = ?1 WHERE {} AND {} IS ?{}",
+            capture::quote_ident(&meta.name),
+            capture::quote_ident(column),
+            pk_predicate(meta, 2),
+            capture::quote_ident(column),
+            op.pk.len() + 2
+        );
+        let mut params = Vec::with_capacity(op.pk.len() + 2);
+        params.push(values::to_value(after));
+        params.extend(op.pk.iter().map(values::to_value));
+        params.push(values::to_value(before));
+        match conn.execute(&sql, rusqlite::params_from_iter(&params)) {
+            Ok(1) => Ok(Outcome::Applied),
+            Ok(_) => match read_column(conn, meta, &op.pk, column)? {
+                None => Ok(Outcome::Conflict("row does not exist for update".into())),
+                Some(current) if current == *after => Ok(Outcome::Noop),
+                Some(_) => Ok(Outcome::Conflict(
+                    "local value changed since the operation was created".into(),
+                )),
+            },
+            Err(error) if is_constraint_violation(&error) => {
+                Ok(Outcome::Conflict(format!("constraint violation: {error}")))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn report_only_delete(&self, conn: &Connection, op: &Op, meta: &TableMeta) -> Result<Outcome> {
+        let sql = format!(
+            "DELETE FROM {} WHERE {}",
+            capture::quote_ident(&meta.name),
+            pk_predicate(meta, 1)
+        );
+        let params = op.pk.iter().map(values::to_value).collect::<Vec<Value>>();
+        match conn.execute(&sql, rusqlite::params_from_iter(&params)) {
+            Ok(0) => Ok(Outcome::Noop),
+            Ok(_) => Ok(Outcome::Applied),
+            Err(error) if is_constraint_violation(&error) => {
+                Ok(Outcome::Conflict(format!("constraint violation: {error}")))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn lww_insert(
+        &self,
+        conn: &Connection,
+        op: &Op,
+        meta: &TableMeta,
+        row: &[SqlValue],
+    ) -> Result<Outcome> {
+        let incoming = stamp_of(op);
+        let winner = presence_winner(conn, meta, &op.pk)?;
+        match read_row(conn, meta, &op.pk)? {
+            Some(existing) => match winner {
+                Some(winner) if incoming > winner.stamp => {
+                    if existing == row {
+                        return Ok(Outcome::Noop);
+                    }
+                    match replace_row(conn, meta, &op.pk, row)? {
+                        None => Ok(Outcome::Applied),
+                        Some(reason) => Ok(Outcome::Conflict(reason)),
+                    }
+                }
+                Some(_) => Ok(Outcome::Superseded),
+                // A row with no logged provenance is left alone: replacing it
+                // would destroy data this replica never captured.
+                None => Ok(Outcome::Conflict(
+                    "row exists outside the replication log".into(),
+                )),
+            },
+            None => {
+                if let Some(winner) = winner {
+                    if winner.kind == ChangeKind::Delete && incoming <= winner.stamp {
+                        return Ok(Outcome::Superseded);
+                    }
+                }
+                self.report_only_insert(conn, meta, row)
+            }
+        }
+    }
+
+    fn lww_delete(&self, conn: &Connection, op: &Op, meta: &TableMeta) -> Result<Outcome> {
+        if read_row(conn, meta, &op.pk)?.is_none() {
+            return Ok(Outcome::Noop);
+        }
+        let incoming = stamp_of(op);
+        if let Some(winner) = presence_winner(conn, meta, &op.pk)? {
+            if incoming <= winner.stamp {
+                return Ok(Outcome::Superseded);
+            }
+        }
+        let sql = format!(
+            "DELETE FROM {} WHERE {}",
+            capture::quote_ident(&meta.name),
+            pk_predicate(meta, 1)
+        );
+        let params = op.pk.iter().map(values::to_value).collect::<Vec<Value>>();
+        match conn.execute(&sql, rusqlite::params_from_iter(&params)) {
+            Ok(_) => Ok(Outcome::Applied),
+            Err(error) if is_constraint_violation(&error) => {
+                Ok(Outcome::Conflict(format!("constraint violation: {error}")))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn lww_update(
+        &self,
+        conn: &Connection,
+        op: &Op,
+        meta: &TableMeta,
+        column: &str,
+        after: &SqlValue,
+    ) -> Result<Outcome> {
+        let incoming = stamp_of(op);
+        let current = read_column(conn, meta, &op.pk, column)?;
+        let Some(current) = current else {
+            return Ok(match presence_winner(conn, meta, &op.pk)? {
+                Some(winner) if winner.kind == ChangeKind::Delete && incoming > winner.stamp => {
+                    Outcome::Conflict("update of a deleted row".into())
+                }
+                Some(_) => Outcome::Superseded,
+                None => Outcome::Conflict("row does not exist for update".into()),
+            });
+        };
+        if let Some(winner) = column_winner(conn, meta, &op.pk, column)? {
+            if incoming <= winner {
+                return Ok(Outcome::Superseded);
+            }
+        }
+        if current == *after {
+            return Ok(Outcome::Noop);
+        }
+        match update_column(conn, meta, &op.pk, column, after) {
+            Ok(()) => Ok(Outcome::Applied),
+            Err(Error::Sqlite(error)) if is_constraint_violation(&error) => {
+                Ok(Outcome::Conflict(format!("constraint violation: {error}")))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn custom_update(
+        &self,
+        conn: &Connection,
+        op: &Op,
+        meta: &TableMeta,
+        column: &str,
+        after: &SqlValue,
+        name: &str,
+    ) -> Result<Outcome> {
+        let resolver = self
+            .resolvers
+            .get(name)
+            .ok_or_else(|| Error::UnknownResolver(name.to_owned()))?;
+        let Some(local) = read_column(conn, meta, &op.pk, column)? else {
+            return Ok(Outcome::Conflict("row does not exist for update".into()));
+        };
+        let context = ResolveContext {
+            table: &meta.name,
+            column,
+            pk: &op.pk,
+            local: &local,
+            remote: after,
+            remote_lamport: op.lamport,
+            remote_origin: op.id.origin,
+            remote_counter: op.id.counter,
+        };
+        let value = match resolver.resolve(&context) {
+            Resolution::KeepLocal => return Ok(Outcome::Superseded),
+            Resolution::TakeRemote => after.clone(),
+            Resolution::Replace(value) => value,
+        };
+        if local == value {
+            return Ok(Outcome::Noop);
+        }
+        match update_column(conn, meta, &op.pk, column, &value) {
+            Ok(()) => Ok(Outcome::Applied),
+            Err(Error::Sqlite(error)) if is_constraint_violation(&error) => {
+                Ok(Outcome::Conflict(format!("constraint violation: {error}")))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn drain_pending(
+        &self,
+        conn: &Connection,
+        clock: &mut VersionVector,
+        report: &mut ApplyReport,
+    ) -> Result<()> {
+        let initial = load_pending(conn)?;
+        if initial.is_empty() {
+            return Ok(());
+        }
+        let mut passes = initial.len() + 1;
+        loop {
+            let pending = load_pending(conn)?;
+            if pending.is_empty() {
+                return Ok(());
+            }
+            let mut progressed = false;
+            for op in pending {
+                if deps_satisfied(&op.deps, clock) {
+                    self.apply_ready(conn, &op, clock, report)?;
+                    delete_pending(conn, op.id)?;
+                    report.drained += 1;
+                    progressed = true;
+                }
+            }
+            passes -= 1;
+            if !progressed || passes == 0 {
+                return Ok(());
+            }
+        }
+    }
+}
+
+impl ReplicaStore for Replica {
+    fn peer_id(&self) -> PeerId {
+        self.peer_id
+    }
+
+    fn schema_fingerprint(&self) -> [u8; 32] {
+        self.fingerprint
+    }
+
+    fn summary(&self) -> CoreResult<VersionVector> {
+        Ok(Replica::summary(self)?)
+    }
+
+    fn ops_after(&self, peer: &VersionVector, limit: usize) -> CoreResult<Vec<Op>> {
+        Ok(Replica::ops_after(self, peer, limit)?)
+    }
+
+    fn apply(&mut self, ops: &[Op]) -> CoreResult<ApplyReport> {
+        Ok(Replica::apply_ops(self, ops)?)
+    }
+
+    fn record_peer_progress(&mut self, peer: PeerId, applied: &VersionVector) -> CoreResult<()> {
+        Ok(Replica::record_peer_progress(self, peer, applied)?)
+    }
+
+    fn peer_progress(&self, peer: PeerId) -> CoreResult<Option<VersionVector>> {
+        Ok(Replica::peer_progress(self, peer)?)
+    }
+}
+
+/// How aggressively history is pruned.
+#[derive(Clone, Copy, Debug)]
+pub struct PrunePolicy {
+    /// Always keep at least this many newest operations per origin.
+    pub min_retained_per_origin: u64,
+}
+
+impl Default for PrunePolicy {
+    fn default() -> Self {
+        Self {
+            min_retained_per_origin: 1_000,
+        }
+    }
+}
+
+/// What a pruning pass removed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PruneReport {
+    /// Operations deleted.
+    pub deleted_ops: usize,
+    /// Operations left in the log.
+    pub retained_ops: usize,
+}
+
+fn policy_is_resolved(policy: &TablePolicy) -> bool {
+    if !matches!(policy.default, ConflictPolicy::ReportOnly) {
+        return true;
+    }
+    policy
+        .columns
+        .values()
+        .any(|choice| !matches!(choice, ConflictPolicy::ReportOnly))
+}
+
+/// A conflict persisted for application inspection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictRecord {
+    /// Row id in `_replicord_conflicts`, for `dismiss_conflict`.
+    pub id: i64,
+    /// Operation that was not applied.
+    pub op_id: OpId,
+    /// Table it targeted.
+    pub table: String,
+    /// Primary-key values of the affected row.
+    pub pk: Vec<SqlValue>,
+    /// Column, for updates.
+    pub column: Option<String>,
+    /// Why it was not applied.
+    pub reason: String,
+}
+
+#[derive(Clone, Debug)]
+enum Outcome {
+    Applied,
+    Noop,
+    Superseded,
+    Conflict(String),
+}
+
+impl Outcome {
+    fn status(&self) -> i64 {
+        match self {
+            Outcome::Applied => 0,
+            Outcome::Noop | Outcome::Superseded => 2,
+            Outcome::Conflict(_) => 1,
+        }
+    }
+}
+
+fn check_sqlite_version() -> Result<()> {
+    const MINIMUM: (u32, u32, u32) = (3, 45, 0);
+    let version = rusqlite::version();
+    let mut parts = version.split('.');
+    let parsed = (
+        parts.next().and_then(|part| part.parse::<u32>().ok()),
+        parts.next().and_then(|part| part.parse::<u32>().ok()),
+        parts.next().and_then(|part| part.parse::<u32>().ok()),
+    );
+    match parsed {
+        (Some(major), Some(minor), Some(patch)) if (major, minor, patch) >= MINIMUM => Ok(()),
+        _ => Err(Error::UnsupportedSqlite {
+            found: version.to_owned(),
+        }),
+    }
+}
+
+/// A write transaction that takes the write lock immediately.
+///
+/// A deferred transaction that upgrades to a write lock can fail with
+/// `SQLITE_BUSY` after doing work; `BEGIN IMMEDIATE` serializes writers up
+/// front. The guard rolls back if the transaction is dropped without commit.
+struct ImmediateTx<'c> {
+    conn: &'c Connection,
+    active: bool,
+}
+
+impl<'c> ImmediateTx<'c> {
+    fn begin(conn: &'c Connection) -> Result<Self> {
+        if !conn.is_autocommit() {
+            return Err(Error::NestedTransaction);
+        }
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        Ok(Self { conn, active: true })
+    }
+
+    fn commit(mut self) -> Result<()> {
+        self.conn.execute_batch("COMMIT")?;
+        self.active = false;
+        Ok(())
+    }
+}
+
+impl Drop for ImmediateTx<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+    }
+}
+
+/// Suppresses capture for the duration of an apply transaction.
+struct CaptureOff {
+    flag: Arc<AtomicBool>,
+    previous: bool,
+}
+
+impl CaptureOff {
+    fn new(flag: Arc<AtomicBool>) -> Self {
+        let previous = flag.swap(false, Ordering::SeqCst);
+        Self { flag, previous }
+    }
+}
+
+impl Drop for CaptureOff {
+    fn drop(&mut self) {
+        self.flag.store(self.previous, Ordering::SeqCst);
+    }
+}
+
+fn read_clock(conn: &Connection) -> Result<VersionVector> {
+    let mut statement =
+        conn.prepare_cached("SELECT origin_id, applied FROM _replicord_clock WHERE applied > 0")?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, Vec<u8>>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut clock = VersionVector::new();
+    for (origin, applied) in rows {
+        let origin = schema::decode_peer_id(&origin)?;
+        let applied = u64::try_from(applied)
+            .map_err(|_| Error::CorruptMetadata("negative applied prefix".into()))?;
+        clock.set(origin, applied);
+    }
+    Ok(clock)
+}
+
+fn read_deps_range(
+    conn: &Connection,
+    origin: &PeerId,
+    from: u64,
+    to: u64,
+) -> Result<std::collections::BTreeMap<u64, VersionVector>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT counter, dep_origin, dep_counter FROM _replicord_op_deps
+         WHERE origin_id = ?1 AND counter > ?2 AND counter <= ?3
+         ORDER BY counter",
+    )?;
+    let rows = statement
+        .query_map(
+            rusqlite::params![
+                origin.as_bytes().as_slice(),
+                counter_to_i64(from)?,
+                counter_to_i64(to)?
+            ],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+
+    let mut deps: std::collections::BTreeMap<u64, VersionVector> =
+        std::collections::BTreeMap::new();
+    for (counter, dep_origin, dep_counter) in rows {
+        let counter = u64::try_from(counter)
+            .map_err(|_| Error::CorruptMetadata("negative op counter".into()))?;
+        let dep_origin = schema::decode_peer_id(&dep_origin)?;
+        let dep_counter = u64::try_from(dep_counter)
+            .map_err(|_| Error::CorruptMetadata("negative dependency counter".into()))?;
+        deps.entry(counter)
+            .or_default()
+            .observe(dep_origin, dep_counter);
+    }
+    Ok(deps)
+}
+
+fn persist_clock(conn: &Connection, clock: &VersionVector) -> Result<()> {
+    let mut statement = conn.prepare_cached(
+        "INSERT INTO _replicord_clock(origin_id, applied) VALUES (?1, ?2)
+         ON CONFLICT(origin_id) DO UPDATE SET applied = excluded.applied
+         WHERE excluded.applied > _replicord_clock.applied",
+    )?;
+    for (origin, counter) in clock.iter() {
+        statement.execute(rusqlite::params![
+            origin.as_bytes().as_slice(),
+            counter_to_i64(*counter)?
+        ])?;
+    }
+    Ok(())
+}
+
+fn deps_satisfied(deps: &VersionVector, clock: &VersionVector) -> bool {
+    deps.iter()
+        .all(|(origin, counter)| clock.get(origin) >= *counter)
+}
+
+fn pending_contains(conn: &Connection, id: OpId) -> Result<bool> {
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM _replicord_pending WHERE origin_id = ?1 AND counter = ?2)",
+        rusqlite::params![id.origin.as_bytes().as_slice(), counter_to_i64(id.counter)?],
+        |row| row.get(0),
+    )?;
+    Ok(exists)
+}
+
+fn store_pending(conn: &Connection, op: &Op) -> Result<()> {
+    conn.execute(
+        "INSERT OR IGNORE INTO _replicord_pending(origin_id, counter, op) VALUES (?1, ?2, ?3)",
+        rusqlite::params![
+            op.id.origin.as_bytes().as_slice(),
+            counter_to_i64(op.id.counter)?,
+            postcard::to_allocvec(op)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn delete_pending(conn: &Connection, id: OpId) -> Result<()> {
+    conn.execute(
+        "DELETE FROM _replicord_pending WHERE origin_id = ?1 AND counter = ?2",
+        rusqlite::params![id.origin.as_bytes().as_slice(), counter_to_i64(id.counter)?],
+    )?;
+    Ok(())
+}
+
+fn load_pending(conn: &Connection) -> Result<Vec<Op>> {
+    let mut statement =
+        conn.prepare("SELECT op FROM _replicord_pending ORDER BY origin_id, counter")?;
+    let rows = statement
+        .query_map([], |row| row.get::<_, Vec<u8>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|bytes| {
+            postcard::from_bytes::<Op>(&bytes)
+                .map_err(|error| Error::CorruptMetadata(format!("pending operation: {error}")))
+        })
+        .collect()
+}
+
+fn log_op(conn: &Connection, op: &Op, status: i64) -> Result<()> {
+    let (column, before, after): (Option<&str>, Option<Vec<u8>>, Option<Vec<u8>>) = match &op.change
+    {
+        Change::Insert { row } => (None, None, Some(values::encode_row(row)?)),
+        Change::Delete { row } => (None, Some(values::encode_row(row)?), None),
+        Change::Update {
+            column,
+            before,
+            after,
+        } => (
+            Some(column.as_str()),
+            Some(values::encode_value(before)?),
+            Some(values::encode_value(after)?),
+        ),
+    };
+    let mut statement = conn.prepare_cached(
+        "INSERT INTO _replicord_ops(
+             origin_id, counter, lamport, table_name, pk, kind, column_name, before_val, after_val, status
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+    )?;
+    statement.execute(rusqlite::params![
+        op.id.origin.as_bytes().as_slice(),
+        counter_to_i64(op.id.counter)?,
+        counter_to_i64(op.lamport)?,
+        op.table,
+        values::encode_row(&op.pk)?,
+        op.change.kind().to_code(),
+        column,
+        before,
+        after,
+        status,
+    ])?;
+    drop(statement);
+
+    if !op.deps.is_empty() {
+        let mut sql = String::from(
+            "INSERT OR IGNORE INTO _replicord_op_deps(origin_id, counter, dep_origin, dep_counter) VALUES ",
+        );
+        for index in 0..op.deps.len() {
+            if index > 0 {
+                sql.push(',');
+            }
+            let base = index * 4;
+            sql.push_str(&format!(
+                "(?{}, ?{}, ?{}, ?{})",
+                base + 1,
+                base + 2,
+                base + 3,
+                base + 4
+            ));
+        }
+        let mut params: Vec<Value> = Vec::with_capacity(op.deps.len() * 4);
+        for (origin, counter) in op.deps.iter() {
+            params.push(Value::Blob(op.id.origin.as_bytes().to_vec()));
+            params.push(Value::Integer(counter_to_i64(op.id.counter)?));
+            params.push(Value::Blob(origin.as_bytes().to_vec()));
+            params.push(Value::Integer(counter_to_i64(*counter)?));
+        }
+        conn.execute(&sql, rusqlite::params_from_iter(&params))?;
+    }
+    Ok(())
+}
+
+fn record_conflict(conn: &Connection, op: &Op, meta: &TableMeta, reason: &str) -> Result<()> {
+    let column = match &op.change {
+        Change::Update { column, .. } => Some(column.as_str()),
+        _ => None,
+    };
+    conn.execute(
+        "INSERT INTO _replicord_conflicts(op_origin, op_counter, table_name, pk, column_name, reason)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        rusqlite::params![
+            op.id.origin.as_bytes().as_slice(),
+            counter_to_i64(op.id.counter)?,
+            meta.name,
+            values::encode_row(&op.pk)?,
+            column,
+            reason,
+        ],
+    )?;
+    Ok(())
+}
+
+fn pk_predicate(meta: &TableMeta, first_param: usize) -> String {
+    meta.pk_columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            format!(
+                "{} = ?{}",
+                capture::quote_ident(column),
+                first_param + index
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+fn read_row(conn: &Connection, meta: &TableMeta, pk: &[SqlValue]) -> Result<Option<Vec<SqlValue>>> {
+    let columns = meta
+        .columns
+        .iter()
+        .map(|column| capture::quote_ident(column))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "SELECT {columns} FROM {} WHERE {}",
+        capture::quote_ident(&meta.name),
+        pk_predicate(meta, 1)
+    );
+    let params = pk.iter().map(values::to_value).collect::<Vec<Value>>();
+    let mut statement = conn.prepare_cached(&sql)?;
+    let row: Option<Vec<Value>> = statement
+        .query_row(rusqlite::params_from_iter(&params), |row| {
+            let mut values = Vec::with_capacity(meta.columns.len());
+            for index in 0..meta.columns.len() {
+                values.push(row.get::<_, Value>(index)?);
+            }
+            Ok(values)
+        })
+        .optional()?;
+    Ok(row.map(|row| row.into_iter().map(values::from_value).collect()))
+}
+
+fn read_column(
+    conn: &Connection,
+    meta: &TableMeta,
+    pk: &[SqlValue],
+    column: &str,
+) -> Result<Option<SqlValue>> {
+    let sql = format!(
+        "SELECT {} FROM {} WHERE {}",
+        capture::quote_ident(column),
+        capture::quote_ident(&meta.name),
+        pk_predicate(meta, 1)
+    );
+    let params = pk.iter().map(values::to_value).collect::<Vec<Value>>();
+    let mut statement = conn.prepare_cached(&sql)?;
+    let value: Option<Value> = statement
+        .query_row(rusqlite::params_from_iter(&params), |row| row.get(0))
+        .optional()?;
+    Ok(value.map(values::from_value))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Stamp {
+    lamport: u64,
+    origin: PeerId,
+    counter: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Winner {
+    stamp: Stamp,
+    kind: ChangeKind,
+}
+
+fn stamp_of(op: &Op) -> Stamp {
+    Stamp {
+        lamport: op.lamport,
+        origin: op.id.origin,
+        counter: op.id.counter,
+    }
+}
+
+/// Latest insert/delete for a row, used for presence decisions.
+fn presence_winner(conn: &Connection, meta: &TableMeta, pk: &[SqlValue]) -> Result<Option<Winner>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT lamport, origin_id, counter, kind FROM _replicord_ops
+         WHERE table_name = ?1 AND pk = ?2 AND kind IN (1, 3)
+         ORDER BY lamport DESC, origin_id DESC, counter DESC LIMIT 1",
+    )?;
+    let row = statement
+        .query_row(
+            rusqlite::params![meta.name, values::encode_row(pk)?],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((lamport, origin, counter, kind)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(Winner {
+        stamp: Stamp {
+            lamport: u64::try_from(lamport)
+                .map_err(|_| Error::CorruptMetadata("negative lamport".into()))?,
+            origin: schema::decode_peer_id(&origin)?,
+            counter: u64::try_from(counter)
+                .map_err(|_| Error::CorruptMetadata("negative counter".into()))?,
+        },
+        kind: ChangeKind::from_code(kind)
+            .ok_or_else(|| Error::CorruptMetadata(format!("unknown change kind {kind}")))?,
+    }))
+}
+
+/// Latest operation that set one column: a row insert or a column update.
+fn column_winner(
+    conn: &Connection,
+    meta: &TableMeta,
+    pk: &[SqlValue],
+    column: &str,
+) -> Result<Option<Stamp>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT lamport, origin_id, counter FROM _replicord_ops
+         WHERE table_name = ?1 AND pk = ?2 AND (kind = 1 OR (kind = 2 AND column_name = ?3))
+         ORDER BY lamport DESC, origin_id DESC, counter DESC LIMIT 1",
+    )?;
+    let row = statement
+        .query_row(
+            rusqlite::params![meta.name, values::encode_row(pk)?, column],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((lamport, origin, counter)) = row else {
+        return Ok(None);
+    };
+    Ok(Some(Stamp {
+        lamport: u64::try_from(lamport)
+            .map_err(|_| Error::CorruptMetadata("negative lamport".into()))?,
+        origin: schema::decode_peer_id(&origin)?,
+        counter: u64::try_from(counter)
+            .map_err(|_| Error::CorruptMetadata("negative counter".into()))?,
+    }))
+}
+
+fn insert_row(conn: &Connection, meta: &TableMeta, row: &[SqlValue]) -> Result<()> {
+    let columns = meta
+        .columns
+        .iter()
+        .map(|column| capture::quote_ident(column))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let placeholders = (1..=row.len())
+        .map(|index| format!("?{index}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let sql = format!(
+        "INSERT INTO {} ({columns}) VALUES ({placeholders})",
+        capture::quote_ident(&meta.name)
+    );
+    let params = row.iter().map(values::to_value).collect::<Vec<Value>>();
+    conn.execute(&sql, rusqlite::params_from_iter(&params))?;
+    Ok(())
+}
+
+fn update_column(
+    conn: &Connection,
+    meta: &TableMeta,
+    pk: &[SqlValue],
+    column: &str,
+    value: &SqlValue,
+) -> Result<()> {
+    let sql = format!(
+        "UPDATE {} SET {} = ?1 WHERE {}",
+        capture::quote_ident(&meta.name),
+        capture::quote_ident(column),
+        pk_predicate(meta, 2)
+    );
+    let mut params = vec![values::to_value(value)];
+    params.extend(pk.iter().map(values::to_value));
+    conn.execute(&sql, rusqlite::params_from_iter(&params))?;
+    Ok(())
+}
+
+/// Replace a row's contents for a winning insert. Deletes and re-inserts in a
+/// savepoint so a constraint failure restores the previous row.
+fn replace_row(
+    conn: &Connection,
+    meta: &TableMeta,
+    pk: &[SqlValue],
+    row: &[SqlValue],
+) -> Result<Option<String>> {
+    let delete_sql = format!(
+        "DELETE FROM {} WHERE {}",
+        capture::quote_ident(&meta.name),
+        pk_predicate(meta, 1)
+    );
+    let delete_params = pk.iter().map(values::to_value).collect::<Vec<Value>>();
+
+    conn.execute_batch("SAVEPOINT replicord_replace")?;
+    let result = (|| -> Result<()> {
+        conn.execute(&delete_sql, rusqlite::params_from_iter(&delete_params))?;
+        insert_row(conn, meta, row)
+    })();
+    match result {
+        Ok(()) => {
+            conn.execute_batch("RELEASE replicord_replace")?;
+            Ok(None)
+        }
+        Err(Error::Sqlite(error)) if is_constraint_violation(&error) => {
+            conn.execute_batch("ROLLBACK TO replicord_replace; RELEASE replicord_replace")?;
+            Ok(Some(format!("constraint violation: {error}")))
+        }
+        Err(error) => {
+            let _ = conn.execute_batch("ROLLBACK TO replicord_replace; RELEASE replicord_replace");
+            Err(error)
+        }
+    }
+}
+
+fn validate_for_table(op: &Op, meta: &TableMeta) -> Result<()> {
+    let invalid = |reason: String| Error::InvalidOperation {
+        op: op.id.to_string(),
+        table: op.table.clone(),
+        reason,
+    };
+    if op.pk.len() != meta.pk_columns.len() {
+        return Err(invalid(format!(
+            "expected {} primary-key values, got {}",
+            meta.pk_columns.len(),
+            op.pk.len()
+        )));
+    }
+    match &op.change {
+        Change::Insert { row } | Change::Delete { row } => {
+            if row.len() != meta.columns.len() {
+                return Err(invalid(format!(
+                    "expected {} column values, got {}",
+                    meta.columns.len(),
+                    row.len()
+                )));
+            }
+        }
+        Change::Update { column, .. } => {
+            if meta.column_index(column).is_none() {
+                return Err(invalid(format!("unknown column `{column}`")));
+            }
+            if meta.pk_columns.iter().any(|pk| pk == column) {
+                return Err(invalid(
+                    "primary-key changes must arrive as delete plus insert".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_constraint_violation(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(code, _) if code.code == ErrorCode::ConstraintViolation
+    )
+}
+
+fn ensure_counter_fits(counter: u64) -> Result<()> {
+    if counter > i64::MAX as u64 {
+        return Err(Error::CorruptMetadata(
+            "counter exceeds SQLite integer range".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn counter_to_i64(counter: u64) -> Result<i64> {
+    ensure_counter_fits(counter)?;
+    Ok(counter as i64)
+}

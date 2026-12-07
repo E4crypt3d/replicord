@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = ["crates/replicord", "crates/replicord-core", "crates/replicord-sqlite", "crates/replicord-transport", "crates/replicord-testing"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+repository = "https://github.com/replicord/replicord"
+description = "Embeddable peer-to-peer replication for SQLite"
+
+[workspace.dependencies]
+replicord-core = { path = "crates/replicord-core", version = "0.1.0" }
+replicord-sqlite = { path = "crates/replicord-sqlite", version = "0.1.0" }
+replicord-transport = { path = "crates/replicord-transport", version = "0.1.0" }
+replicord-testing = { path = "crates/replicord-testing", version = "0.1.0" }
+
+serde = { version = "1.0.229", default-features = false, features = ["derive", "alloc"] }
+postcard = { version = "1.2.0", default-features = false, features = ["use-std"] }
+thiserror = "2.0.21"
+rusqlite = { version = "0.43.0", default-features = false, features = ["cache", "functions", "hooks"] }
+sha2 = "0.10.9"
+getrandom = "0.3.4"
+tempfile = "3.27.0"
+proptest = "1.12.0"

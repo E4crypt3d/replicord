@@ -1,0 +1,19 @@
+[package]
+name = "replicord-transport"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Length-delimited frame adapter for Replicord message streams"
+
+[features]
+default = []
+tls = ["dep:rustls", "dep:rcgen", "dep:sha2"]
+
+[dependencies]
+replicord-core.workspace = true
+rustls = { version = "0.23.48", default-features = false, features = ["ring", "std"], optional = true }
+rcgen = { version = "0.14.12", default-features = false, features = ["crypto", "ring"], optional = true }
+sha2 = { version = "0.10.9", optional = true }
+
+[dev-dependencies]

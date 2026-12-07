@@ -1,0 +1,120 @@
+//! Local performance measurement. No numbers are asserted here; run it and
+//! record the output with the hardware and command in `docs/performance.md`.
+
+use std::time::Instant;
+
+use replicord::{PeerId, Replica, ReplicaConfig, VersionVector};
+use rusqlite::Connection;
+
+const ROWS: usize = 20_000;
+
+fn peer(byte: u8) -> PeerId {
+    PeerId::from_bytes([byte; 32])
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE notes (
+    id   INTEGER PRIMARY KEY,
+    body TEXT NOT NULL,
+    done INTEGER NOT NULL DEFAULT 0
+);
+"#;
+
+fn open(id: u8) -> Replica {
+    let mut replica = Replica::open_in_memory(ReplicaConfig::new(peer(id))).expect("open");
+    replica.connection().execute_batch(SCHEMA).expect("schema");
+    replica.register_table("notes").expect("register");
+    replica
+}
+
+fn baseline_inserts() -> f64 {
+    let conn = Connection::open_in_memory().expect("sqlite");
+    conn.execute_batch(SCHEMA).expect("schema");
+    let started = Instant::now();
+    conn.execute_batch("BEGIN").expect("begin");
+    for id in 0..ROWS {
+        conn.execute(
+            "INSERT INTO notes(id, body) VALUES (?1, ?2)",
+            rusqlite::params![id as i64, "body"],
+        )
+        .expect("insert");
+    }
+    conn.execute_batch("COMMIT").expect("commit");
+    started.elapsed().as_secs_f64()
+}
+
+fn captured_inserts() -> f64 {
+    let replica = open(1);
+    let started = Instant::now();
+    replica.connection().execute_batch("BEGIN").expect("begin");
+    for id in 0..ROWS {
+        replica
+            .connection()
+            .execute(
+                "INSERT INTO notes(id, body) VALUES (?1, ?2)",
+                rusqlite::params![id as i64, "body"],
+            )
+            .expect("insert");
+    }
+    replica
+        .connection()
+        .execute_batch("COMMIT")
+        .expect("commit");
+    started.elapsed().as_secs_f64()
+}
+
+fn main() {
+    let baseline = baseline_inserts();
+    let captured = captured_inserts();
+    println!(
+        "baseline insert: {ROWS} rows in {baseline:.3}s ({:.0} rows/s)",
+        ROWS as f64 / baseline
+    );
+    println!(
+        "captured insert: {ROWS} rows in {captured:.3}s ({:.0} rows/s, {:.2}x baseline)",
+        ROWS as f64 / captured,
+        captured / baseline
+    );
+
+    let source = open(1);
+    let target = open(2);
+    source.connection().execute_batch("BEGIN").expect("begin");
+    for id in 0..ROWS {
+        source
+            .connection()
+            .execute(
+                "INSERT INTO notes(id, body) VALUES (?1, ?2)",
+                rusqlite::params![id as i64, "body"],
+            )
+            .expect("insert");
+    }
+    source.connection().execute_batch("COMMIT").expect("commit");
+
+    let export_started = Instant::now();
+    let exported = source
+        .ops_after(&VersionVector::new(), ROWS)
+        .expect("export");
+    let export_time = export_started.elapsed().as_secs_f64();
+    println!(
+        "export: {} ops in {export_time:.3}s ({:.0} ops/s)",
+        exported.len(),
+        exported.len() as f64 / export_time
+    );
+
+    let apply_started = Instant::now();
+    for batch in exported.chunks(512) {
+        target.apply_ops(batch).expect("apply");
+    }
+    let apply_time = apply_started.elapsed().as_secs_f64();
+    println!(
+        "apply: {} ops in {apply_time:.3}s ({:.0} ops/s)",
+        exported.len(),
+        exported.len() as f64 / apply_time
+    );
+
+    let synced: i64 = target
+        .connection()
+        .query_row("SELECT count(*) FROM notes", [], |row| row.get(0))
+        .expect("count");
+    assert_eq!(synced as usize, ROWS);
+}
