@@ -64,6 +64,8 @@ First implementation of the replication engine.
   silently ignoring them.
 - `Replica::unregister_table` removes capture triggers and registration before
   a table is dropped or renamed, without deleting its history.
+- Opening a database reinstalls missing capture triggers, so a dropped trigger
+  cannot silently stop capturing writes.
 - Duplicate or parked operations can no longer advance the local Lamport
   clock; only operations that are actually logged raise it.
 - Capture tests for quoted/Unicode identifiers, primary-key moves, no-op

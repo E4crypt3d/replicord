@@ -153,6 +153,11 @@ impl Replica {
         let tables = meta::load_tables(&conn)?;
         if verify_schema {
             meta::verify_registered_tables(&conn, &tables)?;
+            // Recreate capture triggers so a dropped or edited trigger cannot
+            // silently stop capturing writes.
+            for meta in tables.values() {
+                capture::install_triggers(&conn, meta)?;
+            }
         }
         schema::ensure_winner_index(
             &conn,

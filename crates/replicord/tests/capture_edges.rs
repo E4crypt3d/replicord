@@ -221,3 +221,31 @@ fn invalid_utf8_text_is_rejected_and_rolled_back() {
         .expect("count");
     assert_eq!(count, 0, "the business write must roll back");
 }
+
+#[test]
+fn missing_capture_triggers_are_reinstalled_on_open() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("triggers.db");
+    let id = peer(10);
+    {
+        let mut replica = Replica::open(&path, ReplicaConfig::new(id)).expect("open");
+        replica
+            .connection()
+            .execute_batch("CREATE TABLE tmp (id INTEGER PRIMARY KEY, body TEXT)")
+            .expect("schema");
+        replica.register_table("tmp").expect("register");
+        replica
+            .connection()
+            .execute_batch(
+                "DROP TRIGGER _replicord_cap_tmp_ins;
+                 DROP TRIGGER _replicord_cap_tmp_del;",
+            )
+            .expect("drop triggers");
+    }
+    let replica = Replica::open(&path, ReplicaConfig::new(id)).expect("reopen");
+    replica
+        .connection()
+        .execute("INSERT INTO tmp (id, body) VALUES (1, 'captured')", [])
+        .expect("insert");
+    assert_eq!(replica.local_counter().expect("counter"), 1);
+}
