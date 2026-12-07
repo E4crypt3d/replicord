@@ -25,14 +25,15 @@ not a promise for a particular application.
 
 | Path | Rows/ops | Time | Rate |
 |---|---|---|---|
-| Raw SQLite insert | 20,000 | 0.048–0.059 s | 338,000–420,000 rows/s |
-| Captured insert (triggers + log) | 20,000 | 1.16–1.19 s | 16,800–17,300 rows/s |
+| Raw SQLite insert | 20,000 | 0.048–0.073 s | 274,000–420,000 rows/s |
+| Captured insert (triggers + log) | 20,000 | 1.03–1.19 s | 16,800–19,000 rows/s |
 | Incremental export | 20,000 ops | 0.031–0.055 s | 360,000–646,000 ops/s |
-| Idempotent apply | 20,000 ops | 1.12–1.22 s | 16,400–17,800 ops/s |
+| Idempotent apply | 20,000 ops | 1.01–1.22 s | 16,400–19,700 ops/s |
 
-Storing and advancing the Lamport counter in `_replicord_state` costs roughly
-15% of capture throughput compared with the previous derived value (about
-1.03 s). That is the price of the ordering guarantee: without the stored
+Storing and advancing the Lamport counter in `_replicord_state` adds one hot-row
+update per captured operation. On this shared VM the effect sits inside the
+run-to-run spread in some runs and reaches roughly 15% in others (about 1.19 s
+versus 1.03 s). It is the price of the ordering guarantee: without the stored
 counter, a local write made immediately after observing a remote write could
 tie with the observed operation instead of outranking it. Apply also raises the
 counter to the highest applied value, which adds one update per batch, not per
@@ -72,9 +73,9 @@ origins:
 
 | Known origins | Captured inserts/s |
 |---|---|
-| 2 (self + one peer) | ~17,300 |
-| 6 | ~16,100 |
-| 21 | ~11,500–13,400 |
+| 2 (self + one peer) | ~17,000–17,300 |
+| 6 | ~14,300–16,100 |
+| 21 | ~11,500–13,500 |
 
 The decline from 2 to 21 origins is real; run-to-run spread is wider than the
 2-to-6 step. A mesh with hundreds of active origins would spend most of its
