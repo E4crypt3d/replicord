@@ -68,6 +68,11 @@ First implementation of the replication engine.
   deleting its logged history.
 - Opening a database reinstalls missing capture triggers, so a dropped trigger
   cannot silently stop capturing writes.
+- Primary-key columns with a non-BINARY collation (`NOCASE`, `RTRIM`, custom)
+  are rejected at registration; they make distinct byte strings share row
+  identity.
+- Custom resolver panics become `Error::ResolverPanicked` and roll back the apply
+  transaction instead of unwinding through SQLite.
 - Duplicate or parked operations can no longer advance the local Lamport
   clock; only operations that are actually logged raise it.
 - A parked operation that also arrives in the same batch is recognized as a

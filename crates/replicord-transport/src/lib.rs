@@ -5,6 +5,7 @@
 //! peer authentication build on this in a later phase.
 
 #![warn(missing_docs)]
+#![forbid(unsafe_code)]
 
 use std::io::{Read, Write};
 

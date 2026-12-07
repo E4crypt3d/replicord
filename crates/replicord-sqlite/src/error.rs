@@ -63,6 +63,9 @@ pub enum Error {
     #[error("no resolver registered under the name `{0}`")]
     UnknownResolver(String),
 
+    #[error("conflict resolver `{name}` panicked; the apply transaction was rolled back")]
+    ResolverPanicked { name: String },
+
     #[error(
         "replication metadata is inconsistent for {origin}: clock says {clock}, log says {logged}; the database was likely restored from an older backup"
     )]

@@ -22,6 +22,7 @@
 //! ```
 
 #![warn(missing_docs)]
+#![forbid(unsafe_code)]
 
 pub use replicord_core::{
     synchronize, AbortCode, Ack, ApplyReport, Change, ChangeKind, Error, Handshake, Message,

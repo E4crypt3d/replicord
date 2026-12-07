@@ -50,7 +50,8 @@ requirements, which are stated in `docs/transports.md`.
 
 - Ordinary tables (rowid or `WITHOUT ROWID`) with a single or composite primary
   key whose columns are `NOT NULL` (an `INTEGER PRIMARY KEY` is exempt because
-  SQLite never makes it null).
+  SQLite never makes it null). Primary-key columns must use the `BINARY`
+  collation; `NOCASE` and `RTRIM` are rejected.
 - Virtual tables, tables without a primary key, and tables with a nullable
   primary key are rejected at registration with a typed error.
 - Generated columns are not replicated; they are recomputed locally. Their

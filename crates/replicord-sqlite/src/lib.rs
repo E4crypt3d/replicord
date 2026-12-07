@@ -2,6 +2,7 @@
 //! idempotent apply, and the storage side of the sync state machine.
 
 #![warn(missing_docs)]
+#![forbid(unsafe_code)]
 
 mod capture;
 mod error;

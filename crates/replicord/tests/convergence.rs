@@ -454,3 +454,45 @@ fn a_duplicate_with_a_huge_lamport_cannot_move_the_local_clock() {
         local.lamport
     );
 }
+
+struct PanickingResolver;
+
+impl replicord::Resolver for PanickingResolver {
+    fn resolve(&self, _context: &ResolveContext<'_>) -> Resolution {
+        panic!("resolver exploded");
+    }
+}
+
+#[test]
+fn a_panicking_resolver_aborts_cleanly_without_changing_data() {
+    let id = peer(20);
+    let mut replica = replica(id, TablePolicy::report_only());
+    replica.unregister_table("notes").expect("unregister");
+    replica.register_resolver("panics", std::sync::Arc::new(PanickingResolver));
+    replica
+        .register_table_with_policy(
+            "notes",
+            TablePolicy::lww().with_column("body", ConflictPolicy::Custom("panics".into())),
+        )
+        .expect("register custom");
+    insert_note(&replica, 1, "original");
+
+    let origin = peer(21);
+    let op = Op {
+        id: OpId::new(origin, 1),
+        deps: VersionVector::new(),
+        lamport: 1,
+        table: "notes".into(),
+        pk: vec![SqlValue::Integer(1)],
+        change: Change::Update {
+            column: "body".into(),
+            before: SqlValue::Text("original".into()),
+            after: SqlValue::Text("remote".into()),
+        },
+    };
+    let error = replica.apply_ops(&[op]).expect_err("resolver panic");
+    assert!(error.to_string().contains("panicked"), "{error}");
+    assert_eq!(body(&replica, 1), Some("original".to_owned()));
+    let summary = replica.summary().expect("summary");
+    assert_eq!(summary.get(&origin), 0);
+}

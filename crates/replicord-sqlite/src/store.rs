@@ -1131,10 +1131,17 @@ impl Replica {
             remote_origin: op.id.origin,
             remote_counter: op.id.counter,
         };
-        let value = match resolver.resolve(&context) {
-            Resolution::KeepLocal => return Ok(Outcome::Superseded),
-            Resolution::TakeRemote => after.clone(),
-            Resolution::Replace(value) => value,
+        let resolution =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| resolver.resolve(&context)));
+        let value = match resolution {
+            Ok(Resolution::KeepLocal) => return Ok(Outcome::Superseded),
+            Ok(Resolution::TakeRemote) => after.clone(),
+            Ok(Resolution::Replace(value)) => value,
+            Err(_) => {
+                return Err(Error::ResolverPanicked {
+                    name: name.to_owned(),
+                })
+            }
         };
         if local == value {
             return Ok(Outcome::Noop);

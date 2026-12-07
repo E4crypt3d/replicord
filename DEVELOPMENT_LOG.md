@@ -1,0 +1,81 @@
+# Development log
+
+Newest first. Each entry records what changed, why, tests, bugs, and remaining
+risks. No entry claims work that has no evidence.
+
+## 2026-12-08 — production-hardening directive
+
+### Changed
+
+- Added `RUST_ENGINEERING_STANDARDS.md`, `PERFORMANCE_PLAN.md`,
+  `MEMORY_AND_ALLOCATION_REPORT.md`, `UNSAFE_CODE_AUDIT.md`,
+  `DISTRIBUTED_SYSTEMS_DESIGN.md`, `THREAT_MODEL.md`,
+  `FAILURE_RECOVERY_MATRIX.md`, `COMPATIBILITY_MATRIX.md`,
+  `BENCHMARK_RESULTS.md`, `TEST_COVERAGE_REPORT.md`, `EDGE_CASE_CATALOG.md`,
+  `ROADMAP.md`, and this log.
+- Added `#![forbid(unsafe_code)]` to all five library crates. The only unsafe in
+  the workspace is the development allocation profiler, with a written safety
+  argument.
+- Custom conflict resolvers are now called through `catch_unwind`; a panic
+  becomes `Error::ResolverPanicked` and the apply transaction rolls back.
+  Regression test: `a_panicking_resolver_aborts_cleanly_without_changing_data`.
+- Added `examples/alloc_profile.rs`, a counting-global-allocator harness.
+- Recorded the actual allocation counts and a loaded-run benchmark outlier
+  rather than smoothing them.
+- Rejected non-BINARY primary-key collations at registration (identity safety).
+- `cargo +nightly miri test -p replicord-core --lib`: 19 tests passed.
+- CI MSRV job now runs the full workspace with all features.
+
+### Tests
+
+- `cargo test --workspace --all-features`: pass.
+- `cargo clippy --workspace --all-targets --all-features -- -D warnings`: clean.
+- `cargo fmt --check`: clean.
+- `cargo doc --workspace --no-deps --all-features`: clean.
+- `cargo +1.89.0 test --workspace --all-features`: pass.
+- `cargo run --release -p replicord --example alloc_profile`: capture 15.0
+  allocations/op, export 9.2, apply 17.0.
+
+### Bugs found and fixed
+
+- Resolver panic previously unwound through apply; now typed and rolled back.
+- Earlier in the same session: stale parked duplicate aborting a batch; duplicate
+  extreme Lamport moving the clock; missing trigger reinstallation; trailing
+  frame bytes accepted after the envelope; `unregister_table` leaving parked
+  rows; zero frame budget accepted until late.
+
+### Remaining risks
+
+- No power-loss, disk-full, or multi-process injection.
+- No snapshot onboarding after pruning.
+- No old-peer/new-peer fixture.
+- Miri cannot run the SQLite FFI path.
+
+## 2026-12-08 — transports, bounds, and end-to-end reliability
+
+### Changed
+
+- TCP, Unix-socket, and stdio carriers with timeouts; WebSocket client/server;
+  WebSocket inside mutual TLS; public-CA TLS (`tls-public`).
+- Cloudflare Worker relay example.
+- Export and pending byte budgets; cached SQL; borrowed parameters; larger
+  prepared-statement cache.
+- Stored Lamport counter in metadata v3 with v1→v2→v3 migration.
+- Paged conflicts and bounded remembered peers.
+
+### Bugs found and fixed
+
+- Lamport derived from the applied count could tie with an observed remote
+  write; a later local write could lose.
+- A duplicate operation with an extreme Lamport advanced the clock.
+- A parked operation arriving again in the same batch aborted the batch.
+- Capture triggers could be dropped without detection.
+- `unregister_table` left parked rows that later aborted apply.
+- WebSocket fragmented binary frames were misreported as an unsupported opcode.
+
+## 2026-12-07 — baseline
+
+- Completed phases 1–6 of the original plan: capture, log, sync, conflict
+  policies, TLS, pruning/recovery, examples, CI, docs.
+- MSRV 1.89 full-suite verification.
+- 100+ tests; baseline performance and query plans.

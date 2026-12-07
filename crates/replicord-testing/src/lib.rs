@@ -1,6 +1,7 @@
 //! In-memory transport and test harness for Replicord.
 
 #![warn(missing_docs)]
+#![forbid(unsafe_code)]
 
 use std::sync::mpsc::{self, Receiver, Sender};
 

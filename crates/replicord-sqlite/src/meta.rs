@@ -159,6 +159,17 @@ pub fn inspect_table(conn: &Connection, table: &str) -> Result<TableMeta> {
         }
     }
 
+    for (column, collation) in primary_key_collations(conn, table)? {
+        if !collation.eq_ignore_ascii_case("BINARY") {
+            return Err(Error::UnsupportedTable {
+                table: table.to_owned(),
+                reason: format!(
+                    "primary-key column `{column}` uses collation `{collation}`; row identity requires BINARY"
+                ),
+            });
+        }
+    }
+
     Ok(TableMeta {
         name: table.to_owned(),
         columns,
@@ -166,6 +177,48 @@ pub fn inspect_table(conn: &Connection, table: &str) -> Result<TableMeta> {
         fingerprint: fingerprint_rows(table, &rows),
         policy: TablePolicy::default(),
     })
+}
+
+/// Collations of the columns of a table's primary-key index.
+///
+/// A rowid `INTEGER PRIMARY KEY` has no separate index, so an empty result is
+/// normal. Any non-BINARY collation makes two distinct byte strings compare
+/// equal for row identity, which the log cannot represent safely.
+fn primary_key_collations(conn: &Connection, table: &str) -> Result<Vec<(String, String)>> {
+    use crate::capture::quote_ident;
+
+    let mut statement = conn.prepare(&format!("PRAGMA index_list({})", quote_ident(table)))?;
+    let indexes = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(1)?, row.get::<_, String>(3)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut result = Vec::new();
+    for (index, origin) in indexes {
+        if origin != "pk" {
+            continue;
+        }
+        let mut statement =
+            conn.prepare(&format!("PRAGMA index_xinfo({})", quote_ident(&index)))?;
+        let columns = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (name, collation, key) in columns {
+            if key == 1 {
+                result.push((
+                    name.unwrap_or_default(),
+                    collation.unwrap_or_else(|| "BINARY".into()),
+                ));
+            }
+        }
+    }
+    Ok(result)
 }
 
 fn read_xinfo(conn: &Connection, table: &str) -> Result<Vec<XInfoRow>> {

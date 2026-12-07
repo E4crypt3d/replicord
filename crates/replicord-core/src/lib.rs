@@ -4,6 +4,7 @@
 //! This crate performs no I/O and knows nothing about SQLite, TCP, or TLS.
 
 #![warn(missing_docs)]
+#![forbid(unsafe_code)]
 
 mod error;
 mod id;

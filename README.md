@@ -73,14 +73,31 @@ deploy this as the only copy of data.
 - No production-readiness claim. Read [Limitations](docs/limitations.md) before
   relying on the crate.
 
+## Project status
+
+Not production-ready. The replication core is implemented and tested; the
+remaining blockers are tracked in [Production readiness](PRODUCTION_READINESS.md)
+and [Roadmap](ROADMAP.md). Read [Limitations](docs/limitations.md) before
+designing around the crate.
+
 ## Documentation
 
 - [Limitations](docs/limitations.md) — read this before designing around the crate.
-- [Architecture](docs/architecture.md)
+- [Architecture](docs/architecture.md) and
+  [architecture decisions](ARCHITECTURE_DECISIONS.md).
 - [Transports](docs/transports.md), including the
   [Cloudflare Worker example](crates/replicord/examples/cloudflare-worker/worker.js)
-- [Security](docs/security.md)
-- [Performance](docs/performance.md) — measured, with method and hardware.
+- [Security](docs/security.md), [threat model](THREAT_MODEL.md), and
+  [security audit](SECURITY_AUDIT.md).
+- [Performance](docs/performance.md), [benchmark results](BENCHMARK_RESULTS.md),
+  and [performance plan](PERFORMANCE_PLAN.md).
+- [Rust engineering standards](RUST_ENGINEERING_STANDARDS.md) and
+  [unsafe-code audit](UNSAFE_CODE_AUDIT.md).
+- [Distributed design](DISTRIBUTED_SYSTEMS_DESIGN.md), [failure recovery
+  matrix](FAILURE_RECOVERY_MATRIX.md), and [compatibility matrix](COMPATIBILITY_MATRIX.md).
+- [Edge case catalog](EDGE_CASE_CATALOG.md) and [test coverage](TEST_COVERAGE_REPORT.md).
+- [Roadmap](ROADMAP.md), [development log](DEVELOPMENT_LOG.md), [production
+  readiness](PRODUCTION_READINESS.md).
 - [Research and decisions](research.md), [plan](plan.md), [checklist](todo.md).
 
 ## Development

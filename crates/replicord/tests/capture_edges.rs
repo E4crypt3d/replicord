@@ -283,3 +283,26 @@ fn unregistering_a_table_drops_its_parked_operations() {
     replica.unregister_table("tmp").expect("unregister");
     assert_eq!(replica.pending_count().expect("pending"), 0);
 }
+
+#[test]
+fn non_binary_primary_key_collations_are_rejected() {
+    let schema = r#"
+CREATE TABLE bad (id TEXT PRIMARY KEY NOT NULL COLLATE NOCASE, body TEXT);
+"#;
+    let mut replica = Replica::open_in_memory(ReplicaConfig::new(peer(13))).expect("open");
+    replica.connection().execute_batch(schema).expect("schema");
+    let error = replica
+        .register_table("bad")
+        .expect_err("non-binary collation must be rejected");
+    assert!(error.to_string().contains("BINARY"), "{error}");
+
+    replica
+        .connection()
+        .execute_batch(
+            "CREATE TABLE good (id TEXT PRIMARY KEY NOT NULL COLLATE BINARY, body TEXT);
+             CREATE TABLE auto (id INTEGER PRIMARY KEY, body TEXT);",
+        )
+        .expect("schema");
+    replica.register_table("good").expect("binary collation");
+    replica.register_table("auto").expect("rowid alias");
+}

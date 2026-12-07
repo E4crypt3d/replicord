@@ -45,8 +45,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.89.0
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --exclude replicord --exclude replicord-transport
-      - run: cargo check -p replicord --features tls
+      - run: cargo test --workspace --all-features
 
   licenses:
     runs-on: ubuntu-latest
