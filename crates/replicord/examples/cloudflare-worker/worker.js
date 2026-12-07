@@ -24,6 +24,13 @@ export default {
     if ((request.headers.get("Upgrade") || "").toLowerCase() !== "websocket") {
       return new Response("expected a websocket upgrade", { status: 426 });
     }
+    const protocols = (request.headers.get("Sec-WebSocket-Protocol") || "")
+      .split(",")
+      .map((value) => value.trim())
+      .filter(Boolean);
+    if (!protocols.includes("replicord/1")) {
+      return new Response("expected the replicord/1 subprotocol", { status: 400 });
+    }
     if (env.REPLICORD_TOKEN) {
       const expected = `Bearer ${env.REPLICORD_TOKEN}`;
       const presented = request.headers.get("Authorization") || "";
@@ -87,6 +94,10 @@ export default {
       })(),
     );
 
-    return new Response(null, { status: 101, webSocket: client });
+    return new Response(null, {
+      status: 101,
+      webSocket: client,
+      headers: { "Sec-WebSocket-Protocol": "replicord/1" },
+    });
   },
 };
