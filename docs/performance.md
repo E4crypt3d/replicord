@@ -123,6 +123,19 @@ policy is registered; ReportOnly-only databases do not pay its write cost.
 - The pending queue keeps a cached `(count, bytes)` budget for the duration of
   one apply transaction, so a large queue cannot turn into quadratic scans.
 
+## File-backed and soak results
+
+`cargo run --release -p replicord --example perf_file` on the same host:
+20,000 rows in one transaction at 16,439 rows/s; 500 single-row transactions at
+0.16 ms/commit; reopen with 20,500 rows and log entries. This uses the default
+rollback journal, not WAL.
+
+`cargo run --release -p replicord --example soak -- 300` runs three file-backed
+replicas with random inserts, updates, deletes, restarts, and sessions. It
+completed 273,105 rounds and 48,064 sessions over 300 s, ended with 6,000 rows,
+used 18.5 MiB RSS, and converged exactly. This is five minutes, not an
+hours-long soak.
+
 ## Not measured yet
 
 - Network throughput and latency. Loopback TCP, Unix-socket, WebSocket, and
@@ -131,7 +144,7 @@ policy is registered; ReportOnly-only databases do not pay its write cost.
 - Multi-threaded writers sharing one connection. `Replica` is `Send` but not
   `Sync`; use one connection per thread or guard it with a mutex. Concurrent
   writer throughput is a planned benchmark.
-- File-backed databases with `synchronous = FULL`; the in-memory figures above
-  exclude fsync cost. Expect the durable path to be bounded by the storage
-  device, especially for rotating media.
+- File-backed WAL-mode throughput. The default journal mode was measured:
+  16,439 rows/s for a 20,000-row bulk commit and 0.16 ms per single-row
+  `FULL` commit on this host. Storage-dependent; not a promise.
 - Capture overhead on wide rows, blobs, and large multi-column updates.
