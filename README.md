@@ -91,7 +91,7 @@ designing around the crate.
   [security audit](SECURITY_AUDIT.md).
 - [Performance](docs/performance.md), [benchmark results](BENCHMARK_RESULTS.md),
   and [performance plan](PERFORMANCE_PLAN.md).
-- [Rust engineering standards](RUST_ENGINEERING_STANDARDS.md) and
+- [Security policy](SECURITY.md), [Rust engineering standards](RUST_ENGINEERING_STANDARDS.md), and
   [unsafe-code audit](UNSAFE_CODE_AUDIT.md).
 - [Distributed design](DISTRIBUTED_SYSTEMS_DESIGN.md), [failure recovery
   matrix](FAILURE_RECOVERY_MATRIX.md), and [compatibility matrix](COMPATIBILITY_MATRIX.md).
