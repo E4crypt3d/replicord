@@ -307,6 +307,9 @@ fn negotiate_client(
 
 /// Dial a peer over TCP and complete a mutual TLS handshake.
 pub fn connect(addr: impl ToSocketAddrs, config: &TlsConfig) -> Result<TlsStream> {
+    if config.max_frame_bytes == 0 {
+        return Err(transport_error("max_frame_bytes must be greater than zero"));
+    }
     install_provider();
     let socket = TcpStream::connect(addr).map_err(transport_error)?;
     socket
@@ -492,6 +495,9 @@ pub fn connect_public_with_roots(
 /// Listen for peers. Every accepted connection must present a pinned
 /// certificate and is rejected otherwise.
 pub fn listen(addr: impl ToSocketAddrs, config: &TlsConfig) -> Result<TlsListener> {
+    if config.max_frame_bytes == 0 {
+        return Err(transport_error("max_frame_bytes must be greater than zero"));
+    }
     let listener = TcpListener::bind(addr).map_err(transport_error)?;
     Ok(TlsListener {
         listener,

@@ -14,7 +14,10 @@ pub trait MessageStream {
 
 Frame boundaries matter only to the transport. A frame is a 32-bit little-endian
 length followed by the encoded `Message`; the length is checked against
-`max_frame_bytes` before allocation. Because the stream is length-prefixed,
+`max_frame_bytes` before allocation. Keep the transport limit, the listener's
+`StreamConfig::max_frame_bytes`, and `SyncConfig::max_frame_bytes` consistent:
+the smallest of them wins, and a mismatch fails with a typed frame-too-large
+error rather than a partial write. Because the stream is length-prefixed,
 tunnels may split, coalesce, or buffer bytes arbitrarily as long as they do not
 reorder them.
 

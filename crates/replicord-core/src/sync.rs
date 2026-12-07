@@ -68,6 +68,11 @@ pub fn synchronize(
     role: Role,
     config: &SyncConfig,
 ) -> Result<SyncReport> {
+    if config.max_frame_bytes == 0 {
+        return Err(Error::InvalidFrame(
+            "max_frame_bytes must be greater than zero".into(),
+        ));
+    }
     match run_session(store, stream, role, config) {
         Ok(report) => Ok(report),
         Err(error) => {
@@ -388,6 +393,65 @@ mod tests {
         let bounded = bounded_progress(&claimed, &local);
         assert_eq!(bounded.get(&a), 5);
         assert_eq!(bounded.get(&b), 1);
+    }
+
+    #[test]
+    fn a_zero_frame_budget_is_rejected_before_the_handshake() {
+        struct UnusedStream;
+        impl MessageStream for UnusedStream {
+            fn send_frame(&mut self, _frame: &[u8]) -> Result<()> {
+                panic!("must not send")
+            }
+            fn recv_frame(&mut self) -> Result<Vec<u8>> {
+                panic!("must not receive")
+            }
+        }
+        struct UnusedStore;
+        impl ReplicaStore for UnusedStore {
+            fn peer_id(&self) -> PeerId {
+                PeerId::from_bytes([1; 32])
+            }
+            fn schema_fingerprint(&self) -> [u8; 32] {
+                [0; 32]
+            }
+            fn summary(&self) -> Result<VersionVector> {
+                Ok(VersionVector::new())
+            }
+            fn ops_after(
+                &self,
+                _peer: &VersionVector,
+                _limit: usize,
+                _max_bytes: usize,
+            ) -> Result<Vec<Op>> {
+                Ok(Vec::new())
+            }
+            fn apply(&mut self, _ops: &[Op]) -> Result<ApplyReport> {
+                Ok(ApplyReport::default())
+            }
+            fn record_peer_progress(
+                &mut self,
+                _peer: PeerId,
+                _applied: &VersionVector,
+            ) -> Result<()> {
+                Ok(())
+            }
+
+            fn peer_progress(&self, _peer: PeerId) -> Result<Option<VersionVector>> {
+                Ok(None)
+            }
+        }
+        let config = SyncConfig {
+            max_frame_bytes: 0,
+            ..SyncConfig::default()
+        };
+        let error = synchronize(
+            &mut UnusedStore,
+            &mut UnusedStream,
+            Role::Initiator,
+            &config,
+        )
+        .expect_err("zero budget must be rejected");
+        assert!(matches!(error, Error::InvalidFrame(_)));
     }
 
     #[test]
