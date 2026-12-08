@@ -101,3 +101,9 @@ jobs:
         with:
           components: miri
       - run: cargo miri test -p replicord-core --lib
+
+  worker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node --check crates/replicord/examples/cloudflare-worker/worker.js

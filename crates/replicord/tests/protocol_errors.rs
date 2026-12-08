@@ -237,3 +237,17 @@ fn a_regressing_acknowledgement_is_rejected() {
         "unexpected error: {error}"
     );
 }
+
+#[test]
+fn an_older_protocol_version_is_rejected_with_both_versions_named() {
+    let store = replica();
+    let pending = hello(0, store.schema_fingerprint());
+    let error = responder_error(vec![pending]);
+    match error {
+        Error::IncompatibleProtocol { local, remote } => {
+            assert_eq!(local, 1);
+            assert_eq!(remote, 0);
+        }
+        other => panic!("unexpected error: {other}"),
+    }
+}
