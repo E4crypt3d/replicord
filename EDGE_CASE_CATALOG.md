@@ -315,6 +315,14 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 | X-17 | A panicking resolver unwound through apply | Cleanup relied on unwinding; no typed error | `catch_unwind`, typed error, rollback test |
 | X-18 | A Lamport value at `i64::MAX` made the next local write fail | A remote operation could permanently block local writes | Capture and the counter update saturate; regression test |
 | X-19 | A reused operation id could carry a different payload | Silent confusion about which value is authoritative | First accepted payload is kept; regression test |
+| X-20 | Registering the same table under a different case | Duplicate triggers and ambiguous identity | Rejected; regression test |
+| X-21 | Registering a reserved or temporary table | Metadata recursion or unusable registration | Rejected; regression test |
+| X-22 | Unregistering with a different case silently left the registration | User believed capture stopped | Resolved case-insensitively; regression test |
+| X-23 | A chained snapshot lost delete tombstones | A stale insert could resurrect a deleted row | Export reads baseline tombstones; regression test |
+| X-24 | Import captured the imported rows as local operations | Local counter advanced and the clone re-authored source history | Capture suppressed during import; regression test |
+| X-25 | Snapshot import inserted a child table before its foreign-key parent | Constraint failure and rollback | Foreign-key checks deferred inside the import transaction; regression test |
+| X-26 | A batch with a valid operation followed by an invalid table rolled back unexpectedly | Whole-batch atomicity was not directly asserted | Regression test confirms neither the row nor the log entry survives |
+| X-27 | Rekey could choose an identity already used by snapshot provenance | Two replicas could claim the same identity | Rekey checks ops, clock, and baseline provenance; regression test |
 
 ## How this catalog is used
 

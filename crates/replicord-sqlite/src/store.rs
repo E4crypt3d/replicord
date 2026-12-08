@@ -214,7 +214,12 @@ impl Replica {
         }
         let tx = ImmediateTx::begin(&self.conn)?;
         let used: bool = tx.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM _replicord_ops WHERE origin_id = ?1)",
+            "SELECT EXISTS(SELECT 1 FROM _replicord_ops WHERE origin_id = ?1)
+                 OR EXISTS(SELECT 1 FROM _replicord_clock
+                           WHERE origin_id = ?1 AND applied > 0)
+                 OR EXISTS(SELECT 1 FROM _replicord_baseline WHERE source = ?1)
+                 OR EXISTS(SELECT 1 FROM _replicord_baseline_presence WHERE origin_id = ?1)
+                 OR EXISTS(SELECT 1 FROM _replicord_baseline_column WHERE origin_id = ?1)",
             [peer_id.as_bytes().as_slice()],
             |row| row.get(0),
         )?;
@@ -269,6 +274,17 @@ impl Replica {
         policy: TablePolicy,
     ) -> Result<TableMeta> {
         let lower = table.to_ascii_lowercase();
+        let temporary: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |row| row.get(0),
+        )?;
+        if temporary {
+            return Err(Error::UnsupportedTable {
+                table: table.to_owned(),
+                reason: "temporary tables do not survive a reopen".into(),
+            });
+        }
         if lower.starts_with("_replicord_") || lower.starts_with("sqlite_") {
             return Err(Error::UnsupportedTable {
                 table: table.to_owned(),

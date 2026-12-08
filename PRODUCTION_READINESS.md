@@ -19,6 +19,8 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 | Memory bounds | Frame, export, pending, peers, values, conflicts | Proven by tests |
 | File-backed performance | 16.4k rows/s bulk; 0.16 ms/commit per row | Partial (one machine) |
 | Schema migration | v1→v2→v3→v4→v5 fixture | Proven |
+| Snapshot onboarding (fresh target) | Digest, limits, tombstones, LWW stamps, chained snapshots, rollback | Proven |
+| Snapshot merge into local rows | Refused by design; not implemented | Not proven |
 | MSRV | 1.89 all features | Proven |
 | System SQLite | 3.46.1 full test suite | Proven |
 | Miri (core only) | Nightly 1.102, 19 lib tests | Proven for the pure-Rust core |

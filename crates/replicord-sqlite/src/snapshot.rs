@@ -188,6 +188,13 @@ impl Snapshot {
                 "snapshot Lamport is out of range".into(),
             ));
         }
+        if self.header.base.len() > replicord_core::MAX_SUMMARY_ENTRIES {
+            return Err(Error::ResourceLimit(format!(
+                "snapshot base has {} origins, limit is {}",
+                self.header.base.len(),
+                replicord_core::MAX_SUMMARY_ENTRIES
+            )));
+        }
         for (origin, counter) in self.header.base.iter() {
             if *counter > MAX_COUNTER {
                 return Err(Error::CorruptMetadata(format!(
@@ -301,6 +308,12 @@ impl Snapshot {
             let mut tombstone_keys = BTreeSet::new();
             for tombstone in &table.tombstones {
                 tombstones += 1;
+                if tombstones > limits.max_rows {
+                    return Err(Error::ResourceLimit(format!(
+                        "snapshot has more than {} tombstones",
+                        limits.max_rows
+                    )));
+                }
                 if tombstone.pk.is_empty() || tombstone.pk.len() > MAX_PK_VALUES {
                     return Err(Error::CorruptMetadata(format!(
                         "tombstone in `{}` has an invalid primary key",
@@ -598,6 +611,12 @@ impl Replica {
         for (key, stamp) in deleted {
             let pk = values::decode_row(&key)?;
             *tombstones_total += 1;
+            if *tombstones_total > limits.max_rows {
+                return Err(Error::ResourceLimit(format!(
+                    "snapshot has more than {} tombstones",
+                    limits.max_rows
+                )));
+            }
             *bytes_total = bytes_total.saturating_add(key.len()).saturating_add(96);
             if *bytes_total > limits.max_bytes {
                 return Err(Error::ResourceLimit(format!(
@@ -658,6 +677,14 @@ impl Replica {
             ("conflicts", "SELECT count(*) FROM _replicord_conflicts"),
             ("peer progress", "SELECT count(*) FROM _replicord_peers"),
             ("pruning boundaries", "SELECT count(*) FROM _replicord_gc"),
+            (
+                "baseline presence stamps",
+                "SELECT count(*) FROM _replicord_baseline_presence",
+            ),
+            (
+                "baseline column stamps",
+                "SELECT count(*) FROM _replicord_baseline_column",
+            ),
         ] {
             let count: i64 = self.conn.query_row(sql, [], |row| row.get(0))?;
             if count != 0 {
@@ -693,6 +720,7 @@ impl Replica {
         }
 
         let tx = ImmediateTx::begin(&self.conn)?;
+        tx.conn.execute_batch("PRAGMA defer_foreign_keys = ON")?;
         let _capture = CaptureOff::new(Arc::clone(&self.capture));
         let mut imported = SnapshotReport::default();
         for table in &snapshot.tables {

@@ -952,3 +952,79 @@ fn unregistering_with_another_case_removes_the_registration() {
         .execute("INSERT INTO Mixed2 (id, body) VALUES (1, 'x')", [])
         .expect("write without capture");
 }
+
+#[test]
+fn temporary_tables_are_rejected() {
+    let mut replica = new_replica(peer(15));
+    replica
+        .connection()
+        .execute_batch("CREATE TEMP TABLE scratch (id INTEGER PRIMARY KEY, body TEXT)")
+        .expect("temp table");
+    let error = replica.register_table("scratch").expect_err("temp");
+    assert!(
+        error.to_string().contains("temporary") || error.to_string().contains("survive"),
+        "{error}"
+    );
+}
+
+#[test]
+fn attached_database_tables_are_not_silently_registered() {
+    let mut replica = new_replica(peer(16));
+    replica
+        .connection()
+        .execute_batch(
+            "ATTACH DATABASE ':memory:' AS aux;
+             CREATE TABLE aux.things (id INTEGER PRIMARY KEY, body TEXT);",
+        )
+        .expect("attach");
+    let outcome = replica.register_table("aux.things");
+    // Either a typed rejection or an explicit missing-table error is acceptable;
+    // silently registering a table the snapshot and trigger code cannot address
+    // is not.
+    assert!(outcome.is_err(), "attached table was accepted");
+}
+
+#[test]
+fn one_invalid_operation_rolls_back_the_whole_apply_batch() {
+    let replica = new_replica(peer(17));
+    let origin = peer(80);
+    let valid = Op {
+        id: OpId::new(origin, 1),
+        deps: VersionVector::new(),
+        lamport: 1,
+        table: "notes".into(),
+        pk: vec![SqlValue::Integer(1)],
+        change: Change::Insert {
+            row: vec![
+                SqlValue::Integer(1),
+                SqlValue::Text("valid".into()),
+                SqlValue::Integer(0),
+            ],
+        },
+    };
+    let invalid = Op {
+        id: OpId::new(origin, 2),
+        deps: {
+            let mut deps = VersionVector::new();
+            deps.set(origin, 1);
+            deps
+        },
+        lamport: 2,
+        table: "not_registered".into(),
+        pk: vec![SqlValue::Integer(1)],
+        change: Change::Insert {
+            row: vec![SqlValue::Integer(1)],
+        },
+    };
+    let error = replica
+        .apply_ops(&[valid, invalid])
+        .expect_err("batch must fail");
+    assert!(!error.to_string().is_empty());
+    assert!(bodies(&replica).is_empty());
+    assert_eq!(replica.local_counter().expect("counter"), 0);
+    let logged: i64 = replica
+        .connection()
+        .query_row("SELECT count(*) FROM _replicord_ops", [], |row| row.get(0))
+        .expect("log");
+    assert_eq!(logged, 0);
+}

@@ -878,3 +878,240 @@ fn chained_snapshots_keep_tombstones() {
     last.apply_ops(&[stale]).expect("stale");
     assert_eq!(body(&last, 1), None);
 }
+
+#[test]
+fn a_snapshot_with_generated_columns_recomputes_them() {
+    let mut source = Replica::open_in_memory(ReplicaConfig::new(peer(63))).expect("open");
+    source
+        .connection()
+        .execute_batch(
+            "CREATE TABLE totals (
+                 id INTEGER PRIMARY KEY,
+                 amount INTEGER NOT NULL,
+                 doubled INTEGER GENERATED ALWAYS AS (amount * 2) STORED
+             )",
+        )
+        .expect("schema");
+    source
+        .register_table_with_policy("totals", TablePolicy::lww())
+        .expect("register");
+    source
+        .connection()
+        .execute("INSERT INTO totals (id, amount) VALUES (1, 21)", [])
+        .expect("insert");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+    assert_eq!(snapshot.tables[0].columns.len(), 2);
+
+    let mut target = Replica::open_in_memory(ReplicaConfig::new(peer(64))).expect("open");
+    target
+        .connection()
+        .execute_batch(
+            "CREATE TABLE totals (
+                 id INTEGER PRIMARY KEY,
+                 amount INTEGER NOT NULL,
+                 doubled INTEGER GENERATED ALWAYS AS (amount * 2) STORED
+             )",
+        )
+        .expect("schema");
+    target
+        .register_table_with_policy("totals", TablePolicy::lww())
+        .expect("register");
+    target
+        .import_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect("import");
+    let doubled: i64 = target
+        .connection()
+        .query_row("SELECT doubled FROM totals WHERE id = 1", [], |row| {
+            row.get(0)
+        })
+        .expect("generated");
+    assert_eq!(doubled, 42);
+}
+
+#[test]
+fn a_snapshot_handles_quoted_unicode_identifiers_and_nulls() {
+    let mut source = Replica::open_in_memory(ReplicaConfig::new(peer(65))).expect("open");
+    source
+        .connection()
+        .execute_batch(
+            "CREATE TABLE \"weird table\" (
+                 \"ключ\" INTEGER PRIMARY KEY,
+                 \"a\"\"b\" TEXT,
+                 \"данные\" BLOB
+             )",
+        )
+        .expect("schema");
+    source
+        .register_table_with_policy("weird table", TablePolicy::lww())
+        .expect("register");
+    source
+        .connection()
+        .execute(
+            "INSERT INTO \"weird table\" VALUES (1, NULL, NULL), (2, 'текст', x'00')",
+            [],
+        )
+        .expect("insert");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+    let mut target = Replica::open_in_memory(ReplicaConfig::new(peer(66))).expect("open");
+    target
+        .connection()
+        .execute_batch(
+            "CREATE TABLE \"weird table\" (
+                 \"ключ\" INTEGER PRIMARY KEY,
+                 \"a\"\"b\" TEXT,
+                 \"данные\" BLOB
+             )",
+        )
+        .expect("schema");
+    target
+        .register_table_with_policy("weird table", TablePolicy::lww())
+        .expect("register");
+    target
+        .import_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect("import");
+    let count: i64 = target
+        .connection()
+        .query_row("SELECT count(*) FROM \"weird table\"", [], |row| row.get(0))
+        .expect("count");
+    assert_eq!(count, 2);
+}
+
+#[test]
+fn a_snapshot_with_several_tables_imports_all_of_them() {
+    let schema = "CREATE TABLE one (id INTEGER PRIMARY KEY, body TEXT);
+                  CREATE TABLE two (id INTEGER PRIMARY KEY, body TEXT);";
+    let mut source = Replica::open_in_memory(ReplicaConfig::new(peer(67))).expect("open");
+    source.connection().execute_batch(schema).expect("schema");
+    source
+        .register_table_with_policy("one", TablePolicy::lww())
+        .expect("one");
+    source
+        .register_table_with_policy("two", TablePolicy::lww())
+        .expect("two");
+    source
+        .connection()
+        .execute("INSERT INTO one VALUES (1, 'a')", [])
+        .expect("one");
+    source
+        .connection()
+        .execute("INSERT INTO two VALUES (2, 'b')", [])
+        .expect("two");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+    assert_eq!(snapshot.tables.len(), 2);
+
+    let mut target = Replica::open_in_memory(ReplicaConfig::new(peer(68))).expect("open");
+    target.connection().execute_batch(schema).expect("schema");
+    target
+        .register_table_with_policy("one", TablePolicy::lww())
+        .expect("one");
+    target
+        .register_table_with_policy("two", TablePolicy::lww())
+        .expect("two");
+    target
+        .import_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect("import");
+    for table in ["one", "two"] {
+        let count: i64 = target
+            .connection()
+            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .expect("count");
+        assert_eq!(count, 1, "{table}");
+    }
+}
+
+#[test]
+fn a_imported_replica_can_be_rekeyed_and_reopened() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("target.db");
+    let source = open(69, TablePolicy::lww());
+    insert(&source, 1, "one");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+    {
+        let mut target = Replica::open(&path, ReplicaConfig::new(peer(70))).expect("open");
+        target.connection().execute_batch(SCHEMA).expect("schema");
+        target
+            .register_table_with_policy("notes", TablePolicy::lww())
+            .expect("register");
+        target
+            .import_snapshot(&snapshot, &SnapshotLimits::default())
+            .expect("import");
+        target.rekey(peer(71)).expect("rekey");
+        target
+            .connection()
+            .execute("INSERT INTO notes (id, body) VALUES (2, 'local')", [])
+            .expect("write");
+        assert_eq!(target.local_counter().expect("counter"), 1);
+    }
+    let target = Replica::open(&path, ReplicaConfig::new(peer(71))).expect("reopen");
+    assert_eq!(body(&target, 1).as_deref(), Some("one"));
+    assert_eq!(body(&target, 2).as_deref(), Some("local"));
+}
+
+#[test]
+fn importing_respects_foreign_keys_across_table_order() {
+    let schema = "CREATE TABLE z_parent (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+                  CREATE TABLE a_child (
+                      id INTEGER PRIMARY KEY,
+                      parent_id INTEGER NOT NULL REFERENCES z_parent(id)
+                  );";
+    let mut source = Replica::open_in_memory(ReplicaConfig::new(peer(72))).expect("open");
+    source.connection().execute_batch(schema).expect("schema");
+    source
+        .register_table_with_policy("z_parent", TablePolicy::lww())
+        .expect("parent");
+    source
+        .register_table_with_policy("a_child", TablePolicy::lww())
+        .expect("child");
+    source
+        .connection()
+        .execute("PRAGMA foreign_keys = ON", [])
+        .expect("fk");
+    source
+        .connection()
+        .execute("INSERT INTO z_parent VALUES (1, 'parent')", [])
+        .expect("parent row");
+    source
+        .connection()
+        .execute("INSERT INTO a_child VALUES (1, 1)", [])
+        .expect("child row");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+    assert_eq!(snapshot.tables[0].name, "a_child");
+
+    let mut target = Replica::open_in_memory(ReplicaConfig::new(peer(73))).expect("open");
+    target.connection().execute_batch(schema).expect("schema");
+    target
+        .register_table_with_policy("z_parent", TablePolicy::lww())
+        .expect("parent");
+    target
+        .register_table_with_policy("a_child", TablePolicy::lww())
+        .expect("child");
+    target
+        .connection()
+        .execute("PRAGMA foreign_keys = ON", [])
+        .expect("fk");
+    target
+        .import_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect("import with deferred foreign keys");
+    let count: i64 = target
+        .connection()
+        .query_row("SELECT count(*) FROM a_child", [], |row| row.get(0))
+        .expect("count");
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn rekey_refuses_an_identity_used_by_snapshot_provenance() {
+    let source = open(74, TablePolicy::lww());
+    insert(&source, 1, "one");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+    let mut target = open(75, TablePolicy::lww());
+    target
+        .import_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect("import");
+    let error = target
+        .rekey(peer(74))
+        .expect_err("snapshot source identity");
+    assert!(error.to_string().contains("already authored"), "{error}");
+}

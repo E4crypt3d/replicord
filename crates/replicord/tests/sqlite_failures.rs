@@ -237,3 +237,46 @@ fn a_second_process_observes_the_write_lock() {
         .expect("log count");
     assert_eq!(logged, 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_read_only_database_file_is_rejected_with_a_typed_error() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("readonly.db");
+    {
+        let replica =
+            Replica::open(&path, ReplicaConfig::new(PeerId::from_bytes([9; 32]))).expect("create");
+        drop(replica);
+    }
+    let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
+    permissions.set_mode(0o444);
+    std::fs::set_permissions(&path, permissions).expect("chmod");
+
+    let replica = Replica::open(&path, ReplicaConfig::new(PeerId::from_bytes([9; 32])))
+        .expect("opening a prepared read-only database is allowed");
+    let error = replica
+        .connection()
+        .execute("CREATE TABLE blocked (id INTEGER PRIMARY KEY)", [])
+        .expect_err("write on a read-only database");
+    assert!(
+        error.to_string().to_lowercase().contains("readonly")
+            || error.to_string().to_lowercase().contains("read-only"),
+        "{error}"
+    );
+
+    let mut permissions = std::fs::metadata(&path).expect("metadata").permissions();
+    permissions.set_mode(0o644);
+    std::fs::set_permissions(&path, permissions).expect("restore");
+}
+
+#[test]
+fn a_corrupt_database_file_is_rejected_without_panicking() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("corrupt.db");
+    std::fs::write(&path, b"this is not a sqlite database").expect("write");
+    let error = Replica::open(&path, ReplicaConfig::new(PeerId::from_bytes([10; 32])))
+        .expect_err("corrupt database");
+    assert!(!error.to_string().is_empty());
+}

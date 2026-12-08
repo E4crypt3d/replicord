@@ -33,7 +33,9 @@ risks. No entry claims work that has no evidence.
 - Added an end-to-end session test for a peer behind the pruned prefix.
 - Implemented snapshot onboarding for fresh replicas, with per-row and
   per-column provenance, delete tombstones, transactional import, digest checks,
-  baseline-aware LWW winners, and 31 tests. Metadata v5.
+  baseline-aware LWW winners, and 38 tests. Metadata v5.
+- Fixed chained snapshots dropping tombstones, FK ordering during import,
+  capture during import, and rekey collisions with snapshot provenance.
 - Metadata v4: a per-origin pruning boundary makes `HistoryPruned` exact even
   when winner operations survive below the deleted prefix.
 - Added a regression test that a reused operation id with different content is
