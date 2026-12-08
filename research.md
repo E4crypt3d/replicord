@@ -344,3 +344,362 @@ Decision: keep the SQL row model. Report-only conflicts remain the default; opt-
 - [SQLite CREATE TRIGGER](https://sqlite.org/lang_createtrigger.html) and [application-defined functions](https://www.sqlite.org/appfunc.html) — trigger schema restrictions, `WHEN`, and connection-scoped functions (verified 2026-12-07).
 - Source study artifacts kept at `/tmp/opencode/replicord-src/`: `cr-sqlite/core/rs/core/src/{triggers.rs,local_writes/after_update.rs,changes_vtab_write.rs}`, `loro-internal-1.20.0/src/{oplog/pending_changes.rs,state/counter_state.rs,handler.rs}`, `automerge-0.12.0/src/{sync.rs,value.rs}`, `rusqlite-0.43.0/src/session.rs`, `iroh-1.6.0/src/endpoint.rs` (retrieved 2026-12-07).
 - [CR-SQLite column CRDTs](https://vlcn.io/docs/cr-sqlite/crdts/column-crdts), [crdt.tech implementation index](https://crdt.tech/implementations), [Yjs README](https://github.com/yjs/yjs/blob/main/README.md) — library survey and CRDT type evidence (retrieved 2026-12-07).
+
+## 14. Cross-language source study (2026-12-08)
+
+This section extends §10 and §12. Every claim marked **source** was read from the
+repository at the pinned commit in §14.11 on 2026-12-08; line numbers are from
+that checkout. Claims marked **docs** come from official documentation and were
+not confirmed in source. Nothing here is inferred from a README when the source
+was available.
+
+### 14.1 Summary of what the study changes
+
+| System | Mechanism studied | What it solves | Decision for Replicord |
+|---|---|---|---|
+| etcd | revision compaction + `ErrCompacted` | a reader below the retained revision must re-list instead of receiving a suffix | **adopted in principle** (`HistoryPruned` + snapshot); already implemented |
+| TiKV | truncated Raft state + snapshot | a follower too far behind is rebuilt from a snapshot, not a log suffix | **adopted in principle**; already implemented as baseline/snapshot |
+| Kafka | log start offset + `OutOfRangeException` | a consumer below retention must reset or fail, never silently skip | **rejected default**; Replicord fails with `HistoryPruned`, never resets silently |
+| CouchDB / PouchDB | two-sided `_changes` checkpoint with session history | a restarted replicator does not move its checkpoint backwards | **partly adopted**; acks are durable, but progress is a single prefix per peer |
+| ElectricSQL | per-shape `LogOffset` and cached chunks | resumable delivery from an exact offset without re-sending history | **deferred**: needs a wire-level offset/chunk protocol |
+| PowerSync | checkpoint invalidation on compaction | a client does not resume from a checkpoint whose bucket data was split | **deferred**: requires checkpoint identity/checksum |
+| RxDB / WatermelonDB | pull/push checkpointed batches | simple client protocol over an HTTP backend | **not applicable**; Replicord is peer-to-peer and has no server query layer |
+| Automerge | heads + bloom “have” summary | avoid sending changes a peer already has when exact vectors are large | **deferred**: exact version vectors are bounded at 4096 origins |
+| Loro | span version vectors + dependency-keyed pending queue | compact summaries and order-independent import | **partly adopted**; pending-by-dependency is implemented |
+| Yjs | state vector then diff update | small incremental exchange for CRDT structs | **not adopted**; Replicord exchanges SQL row operations, not CRDT structs |
+| CR-SQLite | `crsql_changes` virtual table and sync bit | changes-since-version export and capture suppression | **already adopted**; see §10 |
+| SQLite session | `sqlite3changeset_apply` conflict callback | apply with per-conflict policy | **rejected as capture path**; triggers stay for atomicity |
+| Litestream | shadow WAL + position recovery | resume replication after a restart without losing frames | **concept adopted**; no database copying |
+| Riak | timestamp-based vector-clock pruning | bounds clock size | **rejected**; Dynamo §4.4 documents the causality loss |
+| AntidoteDB | dot-based add-wins set | observed-remove set semantics | **deferred**; custom resolvers can express it, no first-class set |
+| CockroachDB | rangefeed resolved-timestamp checkpoints | client resume point after disconnect | **deferred**: no streaming checkpoint token in wire v1 |
+| Dynamo | vector clocks with truncation | causality without a central clock | **partly adopted** (dotted vectors); truncation **rejected** |
+| Firestore / Ditto | local mutation queue / proprietary mesh | offline-first UX | **docs only**, not adopted as dependencies |
+
+### 14.2 etcd: compaction is a typed boundary, not a suffix
+
+Source: `server/storage/mvcc/kvstore.go` @ `93bdce2f78cf`.
+
+- `ErrCompacted` is defined at `:38`; `Range` rejects `rev <= s.compactMainRev`
+  at `:209-214`.
+- `Compact` at `:282` advances `compactMainRev` and schedules the physical
+  compaction at `:220-251`.
+- `scheduleCompaction` at `server/storage/mvcc/kvstore_compaction.go:28` calls
+  `s.kvindex.Compact(compactMainRev)` at `:35` and writes the finished revision
+  at `:70`.
+
+The important contract is behavioural: a client that asks for a revision below
+the compacted one gets a typed error and must start again from a current
+snapshot/list. It does not get a silently shortened answer. Replicord already
+matches this with `HistoryPruned`; the study confirms the error should stay
+typed and should never be converted into a partial send.
+
+### 14.3 TiKV: snapshot replaces an unavailable log prefix
+
+Source: `components/raftstore/src/store/peer_storage.rs` @ `5c0a842c3837`.
+
+- The file documents the “force the follower peer to sync the snapshot first”
+  case at `:64`.
+- On restart, a snapshot raft state ahead of the local state triggers cleanup of
+  the existing raft logs at `:172-181`.
+- The initial apply state records the first index before a snapshot at
+  `:137` and a truncated state at `:218-222`.
+- `snapshot()` is at `:297`; `is_initialized()` is at `:362`; snapshot state is
+  persisted at `:402`.
+- `save_snapshot_raft_state_to` (`:402`) also cleans log entries that the
+  snapshot supersedes.
+
+This is the same shape as Replicord's baseline: the snapshot is a state
+replacement, and entries below its boundary are not reconstructed. TiKV's
+truncated state is a durable statement of “history before this point is not
+available”, which is exactly what `_replicord_gc` records.
+
+### 14.4 CouchDB and PouchDB: two-sided sequence checkpoints
+
+Source: `src/chttpd/src/chttpd_db.erl` and
+`src/couch_replicator/src/couch_replicator_scheduler_job.erl` @ `3d1cf3c8a923`;
+`packages/node_modules/pouchdb-replication/src/replicate.js` and
+`pouchdb-checkpointer/src/index.js` @ `f1212d0c138d`.
+
+- CouchDB serves `_changes` at `chttpd_db.erl:119-130`; the query is parsed at
+  `:133-175`.
+- The replicator schedules a checkpoint at `couch_replicator_scheduler_job.erl:264-272`,
+  performs a last checkpoint at `:651-669`, and chooses between `since_seq` and
+  a stored checkpoint at `:728-732`. `do_checkpoint` starts at `:848`.
+- PouchDB writes the target checkpoint and then the source checkpoint
+  (`checkpointer.js:36-55`). `_updateCheckpoint` at `:66-95` stores a session
+  id and filters old sessions from `history` at `:79`.
+- The replication loop writes the checkpoint only after a completed batch
+  (`replicate.js:154`), reads from `changesOpts.since` (`:359`), and updates
+  `last_seq` at `:374-377`.
+
+CouchDB's session history prevents a restarted replicator from overwriting a
+newer checkpoint with an older one. Replicord has no source-side checkpoint
+because both sides are replicas, but the same hazard exists for peer progress:
+`record_peer_progress` currently overwrites with the newest ack. An ack is only
+recorded after a durable commit, so a correctly functioning peer cannot regress;
+a database restored from backup can, and the lower value only makes pruning more
+conservative. No code change is required; the invariant is recorded in
+`docs/protocol.md`.
+
+### 14.5 ElectricSQL and PowerSync: offsets and checkpoint invalidation
+
+Source: `packages/sync-service/lib/electric/...` @ `3f9809fb0bd8`;
+`packages/service-core/src/...` @ `9b380005acc0`.
+
+ElectricSQL:
+- `%LogOffset{tx_offset, op_offset}` is defined at `log_offset.ex:13`; offsets
+  are constructed and compared at `:51-79`.
+- A shape handle resolves with `fetch_latest_offset` at `shape_cache.ex:66-70`;
+  `await_snapshot_start` at `:131-163` blocks initial readers until a snapshot
+  exists.
+- Cached chunks use a 10 MB default threshold (`log_chunker.ex:14-28`), and the
+  HTTP layer accepts `offset` and `live` parameters (`serve_shape_plug.ex:225`,
+  `:237`).
+
+PowerSync:
+- `ReplicationCheckpoint` is part of the sync state at `sync.ts:25`;
+  `checkpointUserId` at `:107`; `watchCheckpointChanges` at `:123`.
+- Compaction can split bucket data, producing a `checkpoint_invalidated` event
+  at `sync.ts:148-160`. The client must wait for a new valid checkpoint instead
+  of resuming from the stale one.
+- `createWriteCheckpoint` is at `util/checkpointing.ts:9-12`.
+
+Both systems make the resume point explicit and revocable. Replicord has an
+exact per-origin prefix and records it only from acks, but it has no wire-level
+checkpoint token and no resumable snapshot. That gap is real and is deferred
+because it changes the wire protocol. It is listed in `todo.md`.
+
+### 14.6 RxDB, WatermelonDB, Firestore, Ditto
+
+Source: `src/replication-protocol/index.ts` (RxDB `637e2d742819`) and
+`src/sync/index.js` (WatermelonDB `5c463222ecd7`); Firestore and Ditto are
+official docs only.
+
+- RxDB starts downstream and upstream loops at `index.ts:128-129`, keeps a
+  checkpoint queue at `:119-123`, and takes a conflict handler at `:186`.
+- WatermelonDB's pull/push contract carries `lastPulledAt` (`sync/index.js:22`,
+  `:58`, `:88-99`) and resolves local conflicts through a resolver at `:99`.
+- WatermelonDB's `lastPulledAt` is a server timestamp. Replicord deliberately
+  does not use wall-clock ordering, so this mechanism is rejected even though the
+  pull/push shape is familiar.
+- Firestore's offline model (docs, `firebase.google.com/docs/firestore`) keeps a
+  local mutation queue and resumes a listen stream from a token; Ditto's public
+  docs describe a proprietary CRDT mesh. Neither source is available in a form
+  that can be adopted as a dependency, and both are central/server-managed.
+  They are recorded as studied, not as adopted.
+
+### 14.7 SQLite session, Litestream, Kafka
+
+SQLite session (source `ext/session/sqlite3session.c` @ `2da5f5152a4d`):
+- `sqlite3session_create` at `:2379`, `sqlite3session_attach` at `:2490`.
+- `sqlite3changeset_apply` starts at `:5738`; per-operation application is
+  `sessionApplyOneOp` at `:5227-5246`.
+- Conflicts are delivered to `xConflict` through the paths at `:4985-5035`, with
+  `SQLITE_CHANGESET_DATA` and `SQLITE_CHANGESET_CONFLICT` distinguished at
+  `:4954-5001`.
+- A missing table aborts at `:5837`.
+
+The session callback is a sound conflict interface, but the session extension
+cannot capture inside the business transaction with the same guarantee as the
+triggers, and the reported pre-3.54.0 advisory remains. Replicord keeps triggers;
+the callback model informs the `Resolution` contract only.
+
+rusqlite 0.43.0 (source @ `43326c07c018`):
+- `Connection::prepare_cached` delegates to the per-connection `StatementCache`
+  (`src/cache.rs:38`), which is an LRU keyed by trimmed SQL (`src/cache.rs:61`,
+  `:139-146`). A `CachedStatement` returns its handle to the cache on drop
+  (`src/cache.rs:91-98`). The cache is connection-local and bounded, so the
+  prepared-statement count follows the configured capacity, not the schema or
+  history size.
+- `Connection::execute_batch` prepares and steps each statement in turn
+  (`src/lib.rs:559-580`). It does not open a transaction; atomicity must come
+  from the caller's `BEGIN IMMEDIATE`.
+- `Statement::query_row` expects exactly one row and otherwise errors
+  (`src/statement.rs:370-378`); optional lookups need `.optional()`.
+
+Replicord relies on all three properties: the cache is bounded at 128 entries,
+metadata migrations run inside an explicit transaction, and absent rows are
+handled with `.optional()` rather than error control flow.
+
+Litestream (source `replica.go`, `db.go` @ `4c42955af9a0`):
+- `Sync` copies shadow-WAL frames at `replica.go:148-150`.
+- `calcPos` at `:301-347` recomputes the resume position by comparing local and
+  remote state; an invalid position is marked at `:350-353`.
+- Frames are sent transaction by transaction at `:216-246`; retention deletes
+  old snapshots and WAL segments at `:391-418`.
+- `DefaultMaxSyncWALBytes` is 64 MiB and progressive checkpointing is described
+  at `db.go:39-52`.
+
+Replicord borrows the rule “only advance the resume point after the receiver is
+durable”, which it already implements through acks. It rejects logical database
+copying and WAL shadowing because both require the SQLite file layout and break
+the schema-agnostic core.
+
+Kafka (docs, `kafka.apache.org/43/implementation/log`):
+- A fetch below the retained log start is an out-of-range condition; the client
+  may reset or fail according to `auto.offset.reset`.
+- Retention deletes whole segments. A reset to `latest` can therefore skip
+  records silently unless the application chooses failure.
+
+Replicord chooses the Kafka “fail loudly” branch: `HistoryPruned` names the
+needed and retained counters, and the caller must seed the peer. It never
+silently resets a cursor.
+
+### 14.8 Automerge, Loro, Yjs, CR-SQLite, Riak, AntidoteDB
+
+Automerge (source `rust/automerge/src/sync.rs`, `sync/state.rs`, `sync/bloom.rs`
+@ `f1fdff85c952`):
+- The sync trait is at `sync.rs:113`; `generate_unsigned_sync_message` at `:217`.
+- `have`/`need` and the “withhold our have until the peer has our needs” logic
+  are at `:240-249`; hash selection at `:262-270`; the unchanged-heads shortcut
+  at `:292`; the bloom filter at `:344`; receiving at `:416`; trimming sent
+  hashes at `:460`; storing `their_have` at `:489`.
+- `State` holds `shared_heads`, `their_need`, `their_have`, `sent_hashes`, and
+  `have_responded` at `sync/state.rs:33-59`; `their_have` feeds the bloom query
+  at `:203-204`.
+
+Replicord's exact version vector is smaller than a bloom summary for its bounded
+origin count and avoids probabilistic false positives. A bloom/have summary is
+deferred until origin counts make the 4096-entry summary a measured problem.
+
+Loro (source `crates/loro-internal/src/oplog/pending_changes.rs`,
+`crates/loro-internal/src/version.rs` @ `17b4b406c56e`):
+- `PendingChange` records a missing predecessor at `pending_changes.rs:17-34`.
+- `PendingChanges` is at `:52`; the comment at `:68` states that an entry stops
+  mattering when its deps are in the oplog.
+- Import is described as order-independent at `:493-498`; dependency and Lamport
+  handling for trimmed snapshots is at `:853-873`.
+- Loro's version vector stores `(start, end)` spans per peer at `version.rs:33`
+  and exposes range operations at `:75-136`.
+
+Replicord's contiguous per-origin counter is a wider-spaced but simpler version
+of the same idea. The pending-by-dependency rule is already implemented. Span
+encoding would only reduce summary size and is deferred.
+
+Yjs (source `y-protocols/src/sync.js` @ `73b2ff75486c`;
+`yjs/src/utils/encoding.js` @ `15b0a622be25`):
+- Message types are `syncStep1`, `syncStep2`, and `update` at `sync.js:38-40`;
+  step 1 writes the state vector at `:49-50`, step 2 the diff at `:60`, and
+  `readSyncMessage` dispatches at `:118`.
+- `encodeStateAsUpdateV2` takes a target state vector at `encoding.js:400`;
+  `encodeStateVector` is at `:593-610`.
+
+The state-vector-first exchange is the same idea as Replicord's summary, but Yjs
+updates are idempotent CRDT structs rather than SQL row operations. No change.
+
+CR-SQLite (source `core/rs/core/src/changes_vtab.rs` @ `43ab94cac537`):
+- `crsql_changes_best_index` at `:51`, `crsql_changes_filter` at `:245`,
+  `crsql_changes_next` at `:315`, and `db_version` handling at `:366`.
+- `sync_bit_honored.rs:6-25` toggles the sync bit and verifies that writes are
+  not captured.
+
+The connection-scoped suppression Replicord uses is the same boundary; §10 has
+the detailed comparison.
+
+Riak (source `src/vclock.erl` @ `25d9a6fa917e`):
+- `descends/2` at `:78-88`; `descends_dot/2` at `:101-103`; `merge/1` at
+  `:132-139`.
+- `prune/3` at `:240-245` removes entries by a per-entry timestamp threshold.
+
+Dynamo §4.4 describes the same truncation and states plainly that it “can lead
+to inefficiencies in reconciliation as the descendant relationships cannot be
+derived accurately”. Replicord rejects timestamp-based clock truncation; pruning
+is peer-aware and does not rewrite causal metadata.
+
+AntidoteDB (source `apps/antidote_crdt/src/antidote_crdt_set_aw.erl` @
+`ed9cfbcaad53`):
+- The add-wins set is an `orddict` of member to tokens at `:75`; operations are
+  defined at `:80`; downstream update is at `:134-139`.
+- The module header at `:40` credits the Riak add-wins set.
+
+This is the strongest argument for keeping set semantics out of v1: they require
+a dotted causal context per element. A custom resolver can encode an
+append-only set today; a first-class set would be a versioned policy extension.
+
+### 14.9 CockroachDB, Dynamo, Cassini, FoundationDB
+
+CockroachDB (source `pkg/kv/kvserver/rangefeed/processor.go`,
+`pkg/kv/kvserver/rangefeed/registry.go` @ `11147ab57483`):
+- The processor transforms a range closed timestamp into a rangefeed resolved
+  timestamp at `processor.go:129`; `ForwardClosedTS` is at `:225-230`.
+- Checkpoint events span the whole range and are always published at
+  `registry.go:205-271` and `:398-399`.
+- The checkpoint contract means a client may resume after the checkpoint without
+  missing the writes below it; compaction that outruns a slow consumer is the
+  failure case the design guards against.
+
+Replicord's ack prefix is the same contract for its own log. A per-stream
+checkpoint token would let a reconnect avoid re-sending the summary, but it is a
+wire change and is deferred.
+
+Dynamo (paper, §4.4): vector clocks detect concurrency, and truncation by
+timestamp is explicitly lossy. Replicord uses dotted version vectors without
+truncation. Cassini was not retrieved in source or full text for this study, so
+no claim is made about its exact technique; it remains an open research item.
+FoundationDB source was not retrieved; its documented transaction-log/backup
+model is mentioned only as context, not as an adopted mechanism.
+
+### 14.10 Gaps this study identifies
+
+1. **No resumable snapshot transfer.** ElectricSQL chunks by bytes and PowerSync
+   invalidates checkpoints; Replicord sends a whole `Snapshot` object. A large
+   snapshot must be encoded and transferred by the application. Deferred to wire
+   protocol v2.
+2. **No checkpoint identity.** A peer progress record is a bare vector. PowerSync
+   attaches a write checkpoint and invalidates it when compaction splits data.
+   Replicord's summary is exact, so a stale record cannot make a correct peer
+   miss operations, but a deliberate reset is only visible as a lower summary.
+   Deferred.
+3. **No bloom/have summary.** Exact vectors are fine up to the 4096-origin cap;
+   Automerge shows the alternative. Deferred behind a measurement.
+4. **No per-stream message checkpoint.** CockroachDB and Firestore resume a
+   stream from a token; Replicord re-runs the two-phase session. Acceptable for
+   the current bounded sessions; deferred.
+5. **No first-class observed-remove set.** AntidoteDB and CR-SQLite show the cost;
+   custom resolvers cover it. Deferred as a policy extension.
+
+None of these gaps affects the implemented guarantees: atomic capture, durable
+acks, bounded pending, typed pruning, and deterministic LWW. They are recorded
+so the limitation is explicit rather than implied.
+
+### 14.11 Source index (retrieved 2026-12-08)
+
+All raw files were fetched from `raw.githubusercontent.com` at these commits:
+
+- etcd `93bdce2f78cfa2925ea55d46f1b3de11ec123b24`:
+  `server/storage/mvcc/kvstore.go`, `server/storage/mvcc/kvstore_compaction.go`.
+- TiKV `5c0a842c3837`:
+  `components/raftstore/src/store/peer_storage.rs`.
+- CouchDB `3d1cf3c8a923`: `src/chttpd/src/chttpd_db.erl`,
+  `src/couch_replicator/src/couch_replicator_scheduler_job.erl`.
+- PouchDB `f1212d0c138d`: `packages/node_modules/pouchdb-replication/src/replicate.js`,
+  `packages/node_modules/pouchdb-checkpointer/src/index.js`.
+- ElectricSQL `3f9809fb0bd8`: `packages/sync-service/lib/electric/shape_cache.ex`,
+  `shape_cache/log_chunker.ex`, `plug/serve_shape_plug.ex`,
+  `replication/log_offset.ex`, `postgres/snapshot_query.ex`.
+- PowerSync `9b380005acc0`: `packages/service-core/src/sync/sync.ts`,
+  `util/checkpointing.ts`, `routes/endpoints/sync-stream.ts`,
+  `storage/WriteCheckpointAPI.ts`.
+- RxDB `637e2d742819`: `src/replication-protocol/index.ts`.
+- WatermelonDB `5c463222ecd7`: `src/sync/index.js`.
+- rusqlite `43326c07c018`: `src/cache.rs`, `src/lib.rs`, `src/statement.rs`.
+- SQLite `2da5f5152a4d`: `ext/session/sqlite3session.c`.
+- Litestream `4c42955af9a0`: `replica.go`, `db.go`.
+- Automerge `f1fdff85c952`: `rust/automerge/src/sync.rs`, `sync/state.rs`,
+  `sync/bloom.rs`.
+- Loro `17b4b406c56e`: `crates/loro-internal/src/oplog/pending_changes.rs`,
+  `crates/loro-internal/src/version.rs`.
+- Yjs `15b0a622be25`: `src/utils/encoding.js`; y-protocols
+  `73b2ff75486c`: `src/sync.js`.
+- CR-SQLite `43ab94cac537`: `core/rs/core/src/changes_vtab.rs`,
+  `core/rs/integration_check/src/t/sync_bit_honored.rs`.
+- Riak `25d9a6fa917e`: `src/vclock.erl`.
+- AntidoteDB `ed9cfbcaad53`: `apps/antidote_crdt/src/antidote_crdt_set_aw.erl`.
+- CockroachDB `11147ab57483`: `pkg/kv/kvserver/rangefeed/processor.go`,
+  `pkg/kv/kvserver/rangefeed/registry.go`.
+
+Documentation-only: Kafka (`kafka.apache.org/43/implementation/log`), Cloud
+Firestore offline/listen docs, Ditto public docs, FoundationDB architecture
+docs. The Dynamo paper is cited from `allthingsdistributed.com` (SOSP 2007),
+§4.4. Cassini was not verified in this pass.

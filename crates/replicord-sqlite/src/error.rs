@@ -72,6 +72,9 @@ pub enum Error {
     #[error("replica identity {0} already authored history in this database")]
     IdentityInUse(String),
 
+    #[error("replica identity {0} is already recorded as a peer of this database")]
+    IdentityAlreadyPeer(String),
+
     #[error("snapshot schema fingerprint does not match this replica")]
     SnapshotSchemaMismatch,
 

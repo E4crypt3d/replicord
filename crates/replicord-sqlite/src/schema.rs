@@ -329,15 +329,17 @@ pub fn initialize(conn: &Connection, peer_id: PeerId) -> Result<()> {
             supported: METADATA_SCHEMA_VERSION,
         });
     }
-    if version < METADATA_SCHEMA_VERSION {
-        migrate(conn, version)?;
-    }
+    // Reject a mismatched identity before migrating: a refused open must not
+    // modify the database it refuses.
     let stored_peer = decode_peer_id(&stored_peer)?;
     if stored_peer != peer_id {
         return Err(Error::PeerIdentityMismatch {
             stored: stored_peer.to_hex(),
             configured: peer_id.to_hex(),
         });
+    }
+    if version < METADATA_SCHEMA_VERSION {
+        migrate(conn, version)?;
     }
     conn.execute_batch(DDL)?;
     let has_own_clock: bool = conn.query_row(

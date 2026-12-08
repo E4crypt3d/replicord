@@ -3,10 +3,11 @@
 Executable checklist. Governed by `AGENTS.md`; rationale in `research.md`; phase gates in `plan.md`.
 Mark an item `[x]` only with evidence (test output, command, or file present). Never mark a stub complete.
 
-**Status 2026-12-08:** Phases 1–6 are implemented except release. The remaining
-items below are external validation or explicitly unsupported features, not
-stubs. `cargo test --workspace --all-features` runs 245 integration/unit tests
-plus doctests; `cargo clippy --workspace --all-targets --all-features -- -D
+**Status 2026-12-08:** Phases 1–6 are implemented except release; Phase 7 is
+complete except its explicitly deferred protocol work. The remaining items
+below are external validation or explicitly unsupported features, not stubs.
+`cargo test --workspace --all-features` runs 256 integration/unit tests plus
+doctests; `cargo clippy --workspace --all-targets --all-features -- -D
 warnings`, `cargo fmt --check`, and `cargo doc --no-deps` with warnings denied
 are clean. Metadata schema is v5; snapshots support fresh import and LWW merge.
 Not released, not certified production-ready.
@@ -164,13 +165,36 @@ Not released, not certified production-ready.
 - [ ] Publish to crates.io after an external review; not claimed production-ready.
 - [ ] Release checklist: version bump, tag, semver check, docs deploy.
 
+## Phase 7 — Cross-language study and defect sweep
+
+- [x] Source-level study of etcd, TiKV, CouchDB/PouchDB, ElectricSQL, PowerSync, RxDB, WatermelonDB, SQLite session, Litestream, Kafka (docs), Automerge, Loro, Yjs, CR-SQLite, Riak, AntidoteDB, CockroachDB, Dynamo; evidence in `research.md` §14.
+- [x] Record adopt/defer/reject decisions in `plan.md` §12.
+- [x] Reproducer + fix: an LWW insert no longer discards a newer column update (`a_winning_insert_does_not_discard_a_newer_column_update`).
+- [x] Reproducer + fix: LWW update/delete/custom resolver refuse a row with no logged provenance (`lww_does_not_overwrite_a_row_without_captured_provenance`, `lww_does_not_delete_a_row_without_captured_provenance`, `a_custom_resolver_does_not_run_on_a_row_without_provenance`).
+- [x] Reproducer + fix: an operation logged as a conflict is excluded from winner queries, so a second refused update or delete cannot overwrite an untracked row (`a_rejected_update_does_not_become_provenance`, `a_rejected_delete_does_not_become_provenance`).
+- [x] Reproducer + fix: report-only update and delete refuse a row with no provenance; report-only delete also requires the local row to match its before image (`report_only_update_does_not_overwrite_a_row_without_provenance`, `report_only_delete_does_not_remove_a_row_without_provenance`).
+- [x] Reproducer + fix: `rekey` refuses an identity recorded as a peer, pending origin, or pruning boundary (`rekey_refuses_an_identity_this_replica_already_knows_as_a_peer`).
+- [x] Reproducer + fix: a mismatched identity is rejected before metadata migration; the refused database is not modified (`opening_with_the_wrong_identity_does_not_migrate_the_database`).
+- [x] Reproducer + fix: mixed-origin export fills the batch limit instead of taking only the per-origin share (`export_fills_the_batch_when_one_origin_is_short`).
+- [x] Cloudflare Worker relay: `binaryType = "arraybuffer"`, non-ArrayBuffer rejection, origin-connect failure handling; docs updated to the 32 MiB message limit and free-plan limits (observed 2026-12-08).
+- [ ] Resumable, chunked snapshot transfer over the wire (prerequisite: wire protocol v2). Deferred from `research.md` §14.10.
+- [ ] Checkpoint identity/checksum and explicit invalidation (prerequisite: a wire/storage field). Deferred.
+- [ ] Bloom/have summary for very large origin sets (prerequisite: a measured regression above the exact-vector bound). Deferred.
+- [ ] Per-stream checkpoint token to resume a session without re-exchanging summaries. Deferred.
+- [ ] First-class observed-remove set policy (prerequisite: dot-based causal context and a versioned policy id). Deferred.
+- [ ] Garbage-collect baseline stamps once a logged winner supersedes them. Storage-only; the count is bounded by the imported snapshot. Deferred.
+- [ ] Reverse-connection Worker relay (origin dials out to a Durable Object, clients pair through it) so a private origin needs no public listener. Deferred; needs a pairing protocol, object storage, and authentication design. The current example is a one-way byte relay and requires a public origin.
+
 ## Explicitly unsupported, not stubs
 
 - QUIC/Iroh/libp2p, at-rest encryption, and certificate revocation lists.
 - Snapshot-over-the-wire protocol transfer, custom-column merge, and deleting local rows absent from a snapshot.
+- Resumable snapshot chunks, checkpoint checksums, bloom summaries, per-stream checkpoint tokens, and first-class OR-set policies (see Phase 7 deferrals).
 - Multi-process applications sharing one database file as different replicas.
 - Physical power loss and storage-firmware fault injection.
+- Snapshot signatures or authenticity checks; `decode` verifies integrity, not origin. Treat snapshots as trusted input.
 - An independent third-party security audit.
+- A Cloudflare Worker origin behind a private address: Workers cannot open TCP to localhost, private network addresses, or Cloudflare IPs; use a public hostname or Tunnel.
 
 ## Standing checklist (every task)
 

@@ -50,9 +50,12 @@ service.
 ## Not implemented
 
 - Import into a replica that already has rows or a baseline. It is refused.
-- Merging into a replica that already has rows. Import refuses it. (Deleted
+  Use `merge_snapshot` for a target with LWW rows and no baseline. (Deleted
   rows from the source are represented by tombstones; local rows not in the
   snapshot are never deleted.)
+- Garbage-collecting baseline stamps after a logged winner supersedes them.
+  They stay until the metadata is reset. Their count is bounded by the
+  imported snapshot, not by later write volume.
 - A snapshot message in the wire protocol. Applications transfer the encoded
   bytes themselves.
 - Snapshot of rows whose winning operation was pruned from a report-only table.
@@ -97,6 +100,12 @@ A snapshot may be applied only if all of these hold:
 6. The base vector and snapshot id are recorded durably; reopening verifies
    them.
 7. Bounds apply to row count, bytes per row, total bytes, tables, and time.
+8. The snapshot is trusted input. The digest detects accidental corruption,
+   not forgery; a crafted snapshot can choose values and stamps, including a
+   stamp from an identity it does not own. Do not accept snapshots from an
+   untrusted source. The base vector is checked so a snapshot that already
+   contains the receiver's identity is refused, but row-level stamps are not
+   verified against a log.
 
 ## Proposed representation
 
@@ -187,14 +196,3 @@ clears them first.
 8. Bounds: too many rows, row too large, total too large, and zero budget.
 9. Snapshot id reuse is idempotent; a partial import is replaced, not merged.
 10. Pruning after import does not remove baseline provenance needed for LWW.
-
-## Open questions
-
-- Whether the baseline should be per row or one global stamp. A global stamp is
-  simple but makes every snapshot row tie with every other; the origin/counter
-  tie-break must then be stable.
-- Whether the source should send row-level winner stamps from
-  `_replicord_ops_winner` instead of a single baseline. That preserves exact
-  per-row ordering at the cost of more metadata and a wider protocol surface.
-- How to garbage-collect baseline entries for rows that later receive a real
-  logged winner.

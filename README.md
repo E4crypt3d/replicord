@@ -4,6 +4,33 @@ Embeddable, peer-to-peer replication for SQLite databases. Independent replicas
 capture their own writes, exchange only what a peer is missing, and apply
 operations idempotently without a central service.
 
+## At a glance
+
+| | |
+|---|---|
+| **Model** | Per-row operation log with exact version vectors and per-origin counters |
+| **Schema** | Ordinary SQLite tables with a `NOT NULL` primary key; no rewrite to CRDT tables |
+| **Conflict policy** | Report-only by default; opt-in deterministic LWW or a custom resolver |
+| **Capture** | In the business transaction through SQLite triggers |
+| **Durability** | Business row and log rows commit or roll back together |
+| **Transports** | Any blocking `Read + Write`: TCP, Unix socket, stdio, mutual TLS, WebSocket/`wss`, byte relays |
+| **Onboarding** | Logical snapshot import or LWW merge; no database-file copy during sync |
+| **License** | MIT |
+| **Status** | Pre-release; not certified production-ready. Start with [Limitations](docs/limitations.md). |
+
+## Install
+
+The crates are not published yet. For a local checkout, use path dependencies:
+
+```toml
+[dependencies]
+replicord = { path = "../replicord/crates/replicord" }
+```
+
+The default feature compiles SQLite from source. With
+`default-features = false` the crate links the system SQLite, which must be
+3.45.3 or newer.
+
 ```rust
 use replicord::{PeerId, Replica, ReplicaConfig};
 
@@ -17,7 +44,7 @@ replica.connection().execute("INSERT INTO notes(body) VALUES (?1)", ["hello"])?;
 ```
 
 Synchronization runs over any `MessageStream` implementation, so a TCP socket,
-a WebSocket relay, a Cloudflare Worker tunnel, or an in-memory pipe all work
+a WebSocket relay, a Cloudflare Worker byte relay, or an in-memory pipe all work
 without touching the replication engine.
 
 ```rust

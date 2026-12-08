@@ -7,6 +7,43 @@ the crate follows semantic versioning once 1.0 is reached.
 
 First implementation of the replication engine.
 
+### Fixed
+
+- Last-writer-wins inserts no longer discard a concurrent column update with a
+  newer stamp. Replacing a row now merges per column, so delivery order does
+  not change the result. This is a convergence fix and changes LWW insert
+  behavior for existing data.
+- LWW update, delete, and custom-resolver paths now refuse a row that exists
+  without logged or baseline provenance, instead of overwriting or deleting it.
+  The operation is recorded as `row exists outside the replication log`.
+- Operations recorded as conflicts are excluded from presence and column
+  winner comparisons. They did not write the row, so treating them as
+  provenance let a second refused overwrite succeed.
+- Report-only deletes now compare the local row with the operation's before
+  image and refuse a row with no captured provenance. Report-only updates
+  refuse a row with no provenance as well. A remote delete can no longer
+  silently remove a local row that was never replicated or that changed since
+  the delete was captured.
+- `Replica::rekey` now refuses an identity recorded as a known peer, a parked
+  (pending) origin, or a retained-history boundary, in addition to identities
+  that authored operations or snapshot stamps. Reusing a live peer identity
+  cannot be reconciled.
+- Opening a database with a mismatched identity now fails before metadata
+  migration. Previously a refused open could migrate a v1 database to v5.
+- Mixed-origin export no longer under-fills a batch when one origin has fewer
+  operations than its fair share; the remaining capacity is used by other
+  origins.
+- The Cloudflare Worker relay sets `binaryType = "arraybuffer"` before
+  accepting the WebSocket, rejects non-ArrayBuffer messages, and reports an
+  origin-connect failure instead of throwing. Current Workers compatibility
+  dates deliver binary messages as `Blob` by default; the previous example
+  would have sent zero bytes.
+- Documentation now records the current Workers WebSocket message limit
+  (32 MiB, observed 2026-12-08), the free-plan request/CPU/memory limits, and
+  the restriction on outbound TCP to localhost, private network addresses, and
+  Cloudflare IP ranges, which includes Cloudflare-proxied and Tunnel hostnames.
+  The earlier 1 MiB statement was stale.
+
 ### Changed
 
 - `MessageStream`/`ReplicaStore::ops_after` gained a byte budget so a single

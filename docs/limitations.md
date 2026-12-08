@@ -123,15 +123,29 @@ requirements, which are stated in `docs/transports.md`.
   browser-facing relays. A custom `MessageStream` is the trust boundary: either
   authenticate it and implement `authenticated_peer`, or terminate TLS in front
   of it. The protocol's peer id alone is an assertion, not a proof.
-- **WebSocket relays have message limits.** Current Cloudflare Workers limit a
-  WebSocket message to 1 MiB, so set `max_frame_bytes` and
-  `WebSocketConfig::max_message_bytes` to at most that value, or a large
-  operation will fail with a typed frame-too-large error. The WebSocket layer
-  rejects fragmented messages and text frames instead of reassembling them.
-  Compression (permessage-deflate) is not implemented.
+- **WebSocket relays have message limits.** Cloudflare Workers limit a
+  WebSocket message to 32 MiB (observed 2026-12-08), so set `max_frame_bytes`
+  and `WebSocketConfig::max_message_bytes` to at most that value, or a large
+  operation fails with a typed frame-too-large error. The free plan also allows
+  100,000 requests/day, 10 ms CPU, and six simultaneous outgoing connections
+  per request; one session is one request and one TCP socket. Workers cannot
+  reach `localhost`, private network addresses, or Cloudflare IPs. A
+  Cloudflare-proxied (orange-cloud) or Tunnel hostname resolves to a Cloudflare
+  IP, so it cannot be the origin: `ORIGIN_HOST` must be a DNS-only name that
+  reaches the listener directly. The Worker is a relay, not a NAT-punching
+  tunnel; a private origin needs a non-Cloudflare TCP forwarder or a Workers
+  VPC binding. The origin must also accept the Worker's plaintext or public-CA
+  TLS connection; Replicord's mutual-TLS listener cannot authenticate a Worker.
+  The WebSocket layer rejects fragmented messages and text frames instead of
+  reassembling them. Compression (permessage-deflate) is not implemented.
 - **No QUIC, Iroh, or libp2p transport.** The `MessageStream` boundary admits
   them, but adding an async runtime and hole punching is not part of this
   build.
+- **Snapshot bytes are trusted input.** `Snapshot::decode` verifies the format,
+  digest, limits, and self-identity base vector, not authenticity. A crafted
+  snapshot can choose values and provenance; only import one from a source you
+  trust. Baseline stamps are not garbage-collected after a logged winner
+  supersedes them; their count is bounded by the imported snapshot.
 - **No certificate rotation or revocation list.** A peer is revoked by removing
   its certificate from the pinned set; established sessions continue until
   closed.

@@ -59,9 +59,9 @@ shapes:
 The server validates the path, `Upgrade`/`Connection` headers, WebSocket
 version, the 16-byte client key, the `replicord/1` subprotocol, and the
 authorization value (constant-time comparison) before switching protocols.
-Current Cloudflare Workers cap a WebSocket message at 1 MiB, so lower
-`max_frame_bytes` accordingly; the transport rejects larger messages before
-allocating.
+Current Cloudflare Workers cap a WebSocket message at 32 MiB (observed
+2026-12-08), so keep `max_frame_bytes` at or below that; the transport rejects
+larger messages before allocating.
 
 ## What is checked before data is touched
 

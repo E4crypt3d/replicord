@@ -220,3 +220,34 @@ Implemented and covered by tests:
 Not implemented or not verified: QUIC/Iroh transports, old-peer/new-peer wire
 fixtures, true power-loss testing, the full Rust/SQLite version matrix, and
 public crates.io release. These are tracked in `todo.md`.
+
+## 12. Cross-language study decisions (2026-12-08)
+
+Evidence and source references are in `research.md` §14. Each row is one
+studied mechanism, not one library. "Adopted" items are implemented in this
+change; "deferred" items have a prerequisite and a `todo.md` entry; "rejected"
+items must not be reintroduced without new evidence.
+
+| Mechanism | Source studied | Decision | Reason |
+|---|---|---|---|
+| Per-column dominance when an insert replaces a row | Automerge/Loro per-field merge; CR-SQLite column CRDTs | **adopted** | Comparing only the presence stamp let delivery order decide between a concurrent insert and a newer column update. `merge_insert_over` now keeps a column whose logged winner is newer than the incoming insert. |
+| LWW update/delete of a row with no logged provenance | CouchDB sibling revisions; SQLite session conflict callback | **adopted** | The insert path already refused to overwrite an untracked row. Update and delete now return a typed conflict instead of silently overwriting or deleting local data. |
+| Refuse a rekey to an identity recorded as a peer, parked origin, or pruning boundary | TiKV/node identity; PouchDB session identity | **adopted** | Two live replicas claiming one identity cannot be reconciled; the check is cheap and closes the duplicate-identity path. |
+| Reject a mismatched identity before metadata migration | etcd/TiKV initialization ordering | **adopted** | A refused open must not modify the database. Version-1 databases now stay at version 1 when the configured identity does not match. |
+| Fill a mixed-origin batch to its limit | ElectricSQL chunking; Kafka segment sizing | **adopted** | The `limit / origins` share under-filled a batch whenever one origin was short. Two fair-share passes now use the remaining capacity. |
+| Typed "history pruned" + snapshot, never a silent reset | etcd `ErrCompacted`; Kafka `OutOfRangeException`; TiKV snapshot | **already adopted** | `HistoryPruned` plus baseline/snapshot is the correct contract; the study confirms the failure should stay typed. |
+| Durable checkpoint only after the receiver commits | CouchDB `_changes` checkpoint; Litestream position | **already adopted** | Acks carry the receiver's committed prefix; sender progress is stored only from those acks. |
+| Two-sided session history for checkpoints | CouchDB/PouchDB checkpoint `history` | **deferred** | Replicord records a single prefix per peer and already treats a lower summary as conservative. Session history only matters if peer progress can regress in a way that harms pruning; it currently cannot. |
+| Resumable, chunked snapshot transfer | ElectricSQL `LogOffset` + chunk cache; PowerSync checkpoint invalidation; Firestore resume token | **deferred** | Needs wire protocol v2: snapshot chunk frames, temp storage on the receiver, and an invalidated-offset error. Listed in `todo.md`. |
+| Checkpoint identity/checksum | PowerSync write checkpoints | **deferred** | Requires a wire/storage field. Exact summaries make stale progress safe today. |
+| Bloom/have summary | Automerge sync `Have` + bloom | **deferred** | Exact vectors are bounded at 4096 origins and have no false positives. Revisit only with a measurement. |
+| Span version vectors | Loro `VersionVector` `(start,end)` | **deferred** | A size optimization for summaries; no correctness gain for contiguous counters. |
+| Dependency-keyed pending queue | Loro `PendingChanges`; Replicord pending table | **already adopted** | Operations with missing deps are parked and drained after their predecessors arrive. |
+| First-class observed-remove set / counter CRDT | AntidoteDB add-wins set; CR-SQLite CRDTs | **deferred** | Requires dot-based causal context per element. Custom resolvers and append-only logs cover the current scope. |
+| Timestamp-based vector-clock pruning | Riak `vclock:prune/3`; Dynamo §4.4 | **rejected** | The source paper states that descendant relationships cannot be derived after truncation. Replicord prunes operations, never causal metadata. |
+| Silent offset reset on retention | Kafka `auto.offset.reset=latest` | **rejected** | A reset would skip data. Replicord fails with `HistoryPruned` and requires a snapshot. |
+| Sibling revisions as conflict storage | CouchDB MVCC revisions | **rejected** | Replicord stores the rejected operation in `_replicord_conflicts`; keeping multiple row versions would break the SQL table contract and the single-row model. |
+| Server-side query/sync rules | ElectricSQL shapes; PowerSync sync rules | **rejected** | A central query engine contradicts the schema-agnostic, no-central-service core. Policies and custom resolvers are the extension point. |
+| Wall-clock `lastPulledAt` checkpoints | WatermelonDB | **rejected** | Replicord forbids clock-based causal ordering; counters and Lamport values are the only ordering inputs. |
+| Database/WAL copying as sync | Litestream shadow WAL | **rejected** | Prohibited by the project rules and incompatible with the schema-agnostic core; logical operations and snapshots are the supported path. |
+| Worker relay hardening | Cloudflare Workers limits docs (2026-12-08) | **adopted** | Set `binaryType = "arraybuffer"` before `accept()` (new default is Blob), reject non-ArrayBuffer messages, handle origin-connect failure, and document the 32 MiB message limit, 100k requests/day, 10 ms CPU, and private-address restriction. |

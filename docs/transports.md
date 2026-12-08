@@ -117,11 +117,15 @@ A Worker can terminate the client's WebSocket and open a TCP connection to a
 Replicord listener with `cloudflare:sockets`. The repository contains a complete
 example in `crates/replicord/examples/cloudflare-worker/` (`worker.js`, `wrangler.toml`). It
 forwards bytes unchanged, checks an optional bearer token, applies backpressure
-with `bufferedAmount`, and closes both sides when either ends.
+with `bufferedAmount`, and closes both sides when either ends. The Worker is a
+byte relay: it does not compile Replicord, SQLite, or WASM, so the crate's
+dependency footprint and binary size do not affect it. The example is about
+4 KB of JavaScript (under 2 KB gzipped) and uses only free-plan APIs.
 
 Client side, set `WebSocketConfig::max_message_bytes` and
-`SyncConfig::max_frame_bytes` to at most **1 MiB** on current Workers plans. A
-single operation larger than that cannot cross the edge, so store large blobs
+`SyncConfig::max_frame_bytes` to at most **32 MiB**, the Workers WebSocket
+message limit observed on 2026-12-08; the default 16 MiB already fits. A single
+operation larger than the limit cannot cross the edge, so store large blobs
 outside replicated rows or use a TCP tunnel instead. Also set
 `SyncConfig::max_ops_per_batch` low enough that a batch fits the same limit; the
 sender already trims batches with `fit_frame`.
@@ -130,13 +134,42 @@ The Worker must echo `Sec-WebSocket-Protocol: replicord/1`; the example checks
 the request and returns it on the upgrade response. Without that header the
 client rejects the handshake.
 
-The Worker's TCP `connect()` must reach a plaintext Replicord listener. Setting
-`secureTransport: "on"` makes the Worker validate the origin's public
-certificate, but Replicord's `listen` requires a client certificate that a Worker
-cannot present. Use a plaintext origin on a private network or Tunnel, or
-terminate Replicord's mutual TLS in a component that can present a client
-certificate. Keep the origin behind a firewall and require the bearer token; the
-Worker is the only public surface.
+Free-plan limits that matter for this relay (Cloudflare Workers limits page,
+observed 2026-12-08): 100,000 requests/day, 10 ms CPU per request, 128 MB
+memory, six simultaneous outgoing connections per request, and no duration limit
+for an HTTP-triggered Worker while the client stays connected. One WebSocket
+session is one request and one outbound TCP socket. Waiting on I/O does not count
+as CPU time; the relay performs one byte copy per message and no parsing. The
+10 ms CPU limit is still the binding constraint for multi-megabyte frames,
+because the bytes have to be copied; the 16 MiB default frame budget is an
+upper bound, not a throughput target. Lower `max_frame_bytes` if sessions are
+terminated under load. No benchmark of the relay on a free-plan Worker was run
+for this change.
+
+The Worker's TCP `connect()` must reach a plaintext listener or a TLS endpoint
+with a publicly trusted certificate. Replicord's `tls` listener requires a
+client certificate, which a Worker cannot present, so `secureTransport: "on"`
+cannot terminate at Replicord itself. Put a TLS terminator (nginx, HAProxy,
+Caddy) with a public certificate in front of a plaintext Replicord listener if
+the Worker-to-origin hop needs encryption. The terminator does not authenticate
+the Worker; the Worker's bearer token is the only application-level gate, so
+restrict the origin's firewall as well. Without that restriction, anyone who
+finds the origin address can bypass the Worker and speak to the listener
+directly.
+
+Workers cannot open outbound TCP connections to `localhost`, private network
+addresses, or any Cloudflare IP range. A hostname proxied by Cloudflare (orange
+cloud), including a Cloudflare Tunnel public hostname, resolves to a Cloudflare
+IP and is refused: `connect()` opens raw TCP, it cannot carry a connection
+through Cloudflare's HTTP tunnel. `ORIGIN_HOST` must resolve to the origin's own
+public address, typically a DNS-only record. A listener on a private machine
+needs a non-Cloudflare TCP forwarder, or a Workers VPC binding, whose
+`connect()` reaches a Tunnel; check that product's plan requirements separately.
+A Worker cannot reach a listener bound only to `127.0.0.1` on the same host.
+
+On compatibility dates from 2026-03-17, binary WebSocket messages default to
+`Blob`; the example sets `binaryType = "arraybuffer"` before `accept()` so the
+message handler stays synchronous and preserves ordering.
 
 ## Any tunnel
 

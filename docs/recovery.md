@@ -82,9 +82,11 @@ supported way to start from a database copy.
 3. Open the copy with the new identity, then synchronize normally. The new
    replica can serve the copied history and receives later writes.
 
-`rekey` does not merge identities or invent history. Two replicas must never
-share an identity; a cloned identity makes counters and acknowledgements
-ambiguous.
+`rekey` does not merge identities or invent history. It refuses an identity
+that already authored operations or snapshot provenance, and an identity
+recorded as a known peer, a parked origin, or a pruning boundary. Two replicas
+must never share an identity; a cloned identity makes counters and
+acknowledgements ambiguous.
 
 ## Pruning history
 

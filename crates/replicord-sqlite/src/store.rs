@@ -226,6 +226,19 @@ impl Replica {
         if used {
             return Err(Error::IdentityInUse(peer_id.to_hex()));
         }
+        // A replica that has this identity as a known peer, a parked origin, or
+        // a retained-history boundary is a live peer in this database's world.
+        // Reusing it would create two replicas claiming one identity.
+        let known: bool = tx.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM _replicord_peers WHERE peer_id = ?1)
+                 OR EXISTS(SELECT 1 FROM _replicord_pending WHERE origin_id = ?1)
+                 OR EXISTS(SELECT 1 FROM _replicord_gc WHERE origin_id = ?1)",
+            [peer_id.as_bytes().as_slice()],
+            |row| row.get(0),
+        )?;
+        if known {
+            return Err(Error::IdentityAlreadyPeer(peer_id.to_hex()));
+        }
         tx.conn.execute(
             "UPDATE _replicord_state SET peer_id = ?1 WHERE id = 0",
             [peer_id.as_bytes().as_slice()],
@@ -537,7 +550,6 @@ impl Replica {
         if limit == 0 {
             return Ok(Vec::new());
         }
-        let mut total_bytes = 0usize;
         let clock = read_clock(&self.conn)?;
         let deficits: Vec<(PeerId, u64)> = clock
             .iter()
@@ -570,90 +582,145 @@ impl Replica {
         }
 
         let mut result = Vec::new();
-        for (origin, applied) in deficits {
+        let mut total_bytes = 0usize;
+        let mut next: Vec<u64> = deficits
+            .iter()
+            .map(|(origin, _)| peer.get(origin))
+            .collect();
+        for (index, (origin, applied)) in deficits.iter().enumerate() {
             if result.len() >= limit {
                 break;
             }
-            let from = peer.get(&origin);
             let take = (limit - result.len()).min(per_origin);
-            let mut statement = self.conn.prepare_cached(
-                "SELECT counter, lamport, table_name, pk, kind, column_name, before_val, after_val
-                 FROM _replicord_ops
-                 WHERE origin_id = ?1 AND counter > ?2 AND counter <= ?3
-                 ORDER BY counter LIMIT ?4",
-            )?;
-            let rows = statement
-                .query_map(
-                    rusqlite::params![
-                        origin.as_bytes().as_slice(),
-                        counter_to_i64(from)?,
-                        counter_to_i64(applied)?,
-                        take as i64
-                    ],
-                    |row| {
-                        Ok((
-                            row.get::<_, i64>(0)?,
-                            row.get::<_, i64>(1)?,
-                            row.get::<_, String>(2)?,
-                            row.get::<_, Vec<u8>>(3)?,
-                            row.get::<_, i64>(4)?,
-                            row.get::<_, Option<String>>(5)?,
-                            row.get::<_, Option<Vec<u8>>>(6)?,
-                            row.get::<_, Option<Vec<u8>>>(7)?,
-                        ))
-                    },
-                )?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let to = applied.min(from.saturating_add(take as u64));
-            let mut deps = read_deps_range(&self.conn, &origin, from, to)?;
-            for (counter, lamport, table, pk, kind, column, before, after) in rows {
-                let counter = u64::try_from(counter)
-                    .map_err(|_| Error::CorruptMetadata("negative op counter".into()))?;
-                let lamport = u64::try_from(lamport)
-                    .map_err(|_| Error::CorruptMetadata("negative lamport".into()))?;
-                let kind = ChangeKind::from_code(kind)
-                    .ok_or_else(|| Error::CorruptMetadata(format!("unknown change kind {kind}")))?;
-                let op = Op {
-                    id: OpId::new(origin, counter),
-                    deps: deps.remove(&counter).unwrap_or_default(),
-                    lamport,
-                    table,
-                    pk: values::decode_row(&pk)?,
-                    change: match kind {
-                        ChangeKind::Insert => Change::Insert {
-                            row: values::decode_row(after.as_deref().ok_or_else(|| {
-                                Error::CorruptMetadata("insert op without row".into())
-                            })?)?,
-                        },
-                        ChangeKind::Delete => Change::Delete {
-                            row: values::decode_row(before.as_deref().ok_or_else(|| {
-                                Error::CorruptMetadata("delete op without row".into())
-                            })?)?,
-                        },
-                        ChangeKind::Update => Change::Update {
-                            column: column.ok_or_else(|| {
-                                Error::CorruptMetadata("update op without column".into())
-                            })?,
-                            before: values::decode_value(before.as_deref().ok_or_else(|| {
-                                Error::CorruptMetadata("update op without before value".into())
-                            })?)?,
-                            after: values::decode_value(after.as_deref().ok_or_else(|| {
-                                Error::CorruptMetadata("update op without after value".into())
-                            })?)?,
-                        },
-                    },
-                };
-                let size = op
-                    .approximate_size()
-                    .saturating_add(op.deps.len().saturating_mul(40));
-                if !result.is_empty() && total_bytes.saturating_add(size) > max_bytes {
-                    return Ok(result);
-                }
-                total_bytes = total_bytes.saturating_add(size);
-                result.push(op);
+            if self.append_ops_from_origin(
+                *origin,
+                *applied,
+                &mut next[index],
+                take,
+                max_bytes,
+                &mut total_bytes,
+                &mut result,
+            )? {
+                return Ok(result);
+            }
+        }
+        // The fair share can leave capacity unused when an origin has fewer
+        // operations than its allotment. Give the remainder to origins that
+        // still have history, so a mixed batch is not artificially small.
+        for (index, (origin, applied)) in deficits.iter().enumerate() {
+            if result.len() >= limit {
+                break;
+            }
+            let take = limit - result.len();
+            if self.append_ops_from_origin(
+                *origin,
+                *applied,
+                &mut next[index],
+                take,
+                max_bytes,
+                &mut total_bytes,
+                &mut result,
+            )? {
+                break;
             }
         }
         Ok(result)
+    }
+
+    /// Append up to `take` operations from one origin, starting at `from`.
+    /// Returns true when the byte budget stopped the export.
+    #[allow(clippy::too_many_arguments)]
+    fn append_ops_from_origin(
+        &self,
+        origin: PeerId,
+        applied: u64,
+        from: &mut u64,
+        take: usize,
+        max_bytes: usize,
+        total_bytes: &mut usize,
+        result: &mut Vec<Op>,
+    ) -> Result<bool> {
+        if take == 0 || *from >= applied {
+            return Ok(false);
+        }
+        let to = applied.min(from.saturating_add(take as u64));
+        let mut statement = self.conn.prepare_cached(
+            "SELECT counter, lamport, table_name, pk, kind, column_name, before_val, after_val
+             FROM _replicord_ops
+             WHERE origin_id = ?1 AND counter > ?2 AND counter <= ?3
+             ORDER BY counter LIMIT ?4",
+        )?;
+        let rows = statement
+            .query_map(
+                rusqlite::params![
+                    origin.as_bytes().as_slice(),
+                    counter_to_i64(*from)?,
+                    counter_to_i64(applied)?,
+                    take as i64
+                ],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, Vec<u8>>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<Vec<u8>>>(6)?,
+                        row.get::<_, Option<Vec<u8>>>(7)?,
+                    ))
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut deps = read_deps_range(&self.conn, &origin, *from, to)?;
+        for (counter, lamport, table, pk, kind, column, before, after) in rows {
+            let counter = u64::try_from(counter)
+                .map_err(|_| Error::CorruptMetadata("negative op counter".into()))?;
+            let lamport = u64::try_from(lamport)
+                .map_err(|_| Error::CorruptMetadata("negative lamport".into()))?;
+            let kind = ChangeKind::from_code(kind)
+                .ok_or_else(|| Error::CorruptMetadata(format!("unknown change kind {kind}")))?;
+            let op = Op {
+                id: OpId::new(origin, counter),
+                deps: deps.remove(&counter).unwrap_or_default(),
+                lamport,
+                table,
+                pk: values::decode_row(&pk)?,
+                change: match kind {
+                    ChangeKind::Insert => Change::Insert {
+                        row: values::decode_row(after.as_deref().ok_or_else(|| {
+                            Error::CorruptMetadata("insert op without row".into())
+                        })?)?,
+                    },
+                    ChangeKind::Delete => Change::Delete {
+                        row: values::decode_row(before.as_deref().ok_or_else(|| {
+                            Error::CorruptMetadata("delete op without row".into())
+                        })?)?,
+                    },
+                    ChangeKind::Update => Change::Update {
+                        column: column.ok_or_else(|| {
+                            Error::CorruptMetadata("update op without column".into())
+                        })?,
+                        before: values::decode_value(before.as_deref().ok_or_else(|| {
+                            Error::CorruptMetadata("update op without before value".into())
+                        })?)?,
+                        after: values::decode_value(after.as_deref().ok_or_else(|| {
+                            Error::CorruptMetadata("update op without after value".into())
+                        })?)?,
+                    },
+                },
+            };
+            let size = op
+                .approximate_size()
+                .saturating_add(op.deps.len().saturating_mul(40));
+            if !result.is_empty() && total_bytes.saturating_add(size) > max_bytes {
+                return Ok(true);
+            }
+            *total_bytes = total_bytes.saturating_add(size);
+            *from = (*from).max(counter);
+            result.push(op);
+        }
+        Ok(false)
     }
 
     /// Store what a peer reported holding. Used for pruning safety.
@@ -1031,8 +1098,8 @@ impl Replica {
                     self.lww_insert(conn, op, meta, sql, row)
                 }
             },
-            Change::Delete { .. } => match &meta.policy.default {
-                ConflictPolicy::ReportOnly => self.report_only_delete(conn, op, sql),
+            Change::Delete { row } => match &meta.policy.default {
+                ConflictPolicy::ReportOnly => self.report_only_delete(conn, op, meta, sql, row),
                 ConflictPolicy::Lww | ConflictPolicy::Custom(_) => {
                     self.lww_delete(conn, op, meta, sql)
                 }
@@ -1043,7 +1110,7 @@ impl Replica {
                 after,
             } => match meta.policy.for_column(column).clone() {
                 ConflictPolicy::ReportOnly => {
-                    self.report_only_update(conn, op, sql, column, before, after)
+                    self.report_only_update(conn, op, meta, sql, column, before, after)
                 }
                 ConflictPolicy::Lww => self.lww_update(conn, op, meta, sql, column, after),
                 ConflictPolicy::Custom(_) => self.custom_update(conn, op, meta, sql, column, after),
@@ -1066,15 +1133,24 @@ impl Replica {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn report_only_update(
         &self,
         conn: &Connection,
         op: &Op,
+        meta: &TableMeta,
         sql: &TableSql,
         column: &str,
         before: &SqlValue,
         after: &SqlValue,
     ) -> Result<Outcome> {
+        if column_winner(conn, meta, &op.pk, column, self.has_baseline)?.is_none()
+            && presence_winner(conn, meta, &op.pk, self.has_baseline)?.is_none()
+        {
+            return Ok(Outcome::Conflict(
+                "row exists outside the replication log".into(),
+            ));
+        }
         // Conditional update: a single statement covers the common case, and
         // the before-value comparison is null-safe (`IS`).
         let statement =
@@ -1106,18 +1182,62 @@ impl Replica {
         }
     }
 
-    fn report_only_delete(&self, conn: &Connection, op: &Op, sql: &TableSql) -> Result<Outcome> {
-        match conn.execute(
-            &sql.delete,
-            rusqlite::params_from_iter(op.pk.iter().map(values::Param)),
-        ) {
-            Ok(0) => Ok(Outcome::Noop),
-            Ok(_) => Ok(Outcome::Applied),
-            Err(error) if is_constraint_violation(&error) => {
-                Ok(Outcome::Conflict(format!("constraint violation: {error}")))
-            }
-            Err(error) => Err(error.into()),
+    fn report_only_delete(
+        &self,
+        conn: &Connection,
+        op: &Op,
+        meta: &TableMeta,
+        sql: &TableSql,
+        before: &[SqlValue],
+    ) -> Result<Outcome> {
+        if presence_winner(conn, meta, &op.pk, self.has_baseline)?.is_none() {
+            return Ok(Outcome::Conflict(
+                "row exists outside the replication log".into(),
+            ));
         }
+        match read_row(conn, sql, meta.columns.len(), &op.pk)? {
+            None => Ok(Outcome::Noop),
+            Some(current) if current != before => Ok(Outcome::Conflict(
+                "row changed since the operation was created".into(),
+            )),
+            Some(_) => match conn.execute(
+                &sql.delete,
+                rusqlite::params_from_iter(op.pk.iter().map(values::Param)),
+            ) {
+                Ok(0) => Ok(Outcome::Noop),
+                Ok(_) => Ok(Outcome::Applied),
+                Err(error) if is_constraint_violation(&error) => {
+                    Ok(Outcome::Conflict(format!("constraint violation: {error}")))
+                }
+                Err(error) => Err(error.into()),
+            },
+        }
+    }
+
+    /// Keep columns whose logged winner is newer than an insert that replaces
+    /// the row. Without this, an insert authored before a concurrent column
+    /// update would overwrite it whenever it arrived second.
+    fn merge_insert_over(
+        &self,
+        conn: &Connection,
+        meta: &TableMeta,
+        pk: &[SqlValue],
+        incoming: &[SqlValue],
+        existing: &[SqlValue],
+        stamp: Stamp,
+    ) -> Result<Vec<SqlValue>> {
+        let mut merged = incoming.to_vec();
+        for (index, column) in meta.columns.iter().enumerate() {
+            if meta.pk_columns.contains(column) {
+                continue;
+            }
+            if let Some(winner) = column_winner(conn, meta, pk, column, self.has_baseline)? {
+                if winner > stamp {
+                    merged[index] = existing[index].clone();
+                }
+            }
+        }
+        Ok(merged)
     }
 
     fn lww_insert(
@@ -1133,10 +1253,16 @@ impl Replica {
         match read_row(conn, sql, meta.columns.len(), &op.pk)? {
             Some(existing) => match winner {
                 Some(winner) if incoming > winner.stamp => {
-                    if existing == row {
+                    // An insert replaces the row, but a column whose logged
+                    // winner is newer than this insert must survive. Otherwise
+                    // delivery order decides between a concurrent insert and a
+                    // newer update.
+                    let merged =
+                        self.merge_insert_over(conn, meta, &op.pk, row, &existing, incoming)?;
+                    if merged == existing {
                         return Ok(Outcome::Noop);
                     }
-                    match replace_row(conn, sql, &op.pk, row)? {
+                    match replace_row(conn, sql, &op.pk, &merged)? {
                         None => Ok(Outcome::Applied),
                         Some(reason) => Ok(Outcome::Conflict(reason)),
                     }
@@ -1170,10 +1296,14 @@ impl Replica {
             return Ok(Outcome::Noop);
         }
         let incoming = stamp_of(op);
-        if let Some(winner) = presence_winner(conn, meta, &op.pk, self.has_baseline)? {
-            if incoming <= winner.stamp {
-                return Ok(Outcome::Superseded);
+        match presence_winner(conn, meta, &op.pk, self.has_baseline)? {
+            Some(winner) if incoming <= winner.stamp => return Ok(Outcome::Superseded),
+            None => {
+                return Ok(Outcome::Conflict(
+                    "row exists outside the replication log".into(),
+                ))
             }
+            Some(_) => {}
         }
         match conn.execute(
             &sql.delete,
@@ -1211,7 +1341,13 @@ impl Replica {
                 },
             );
         };
-        if let Some(winner) = column_winner(conn, meta, &op.pk, column, self.has_baseline)? {
+        let winner = column_winner(conn, meta, &op.pk, column, self.has_baseline)?;
+        if winner.is_none() && presence_winner(conn, meta, &op.pk, self.has_baseline)?.is_none() {
+            return Ok(Outcome::Conflict(
+                "row exists outside the replication log".into(),
+            ));
+        }
+        if let Some(winner) = winner {
             if incoming <= winner {
                 return Ok(Outcome::Superseded);
             }
@@ -1252,6 +1388,13 @@ impl Replica {
         let Some(local) = read_column(conn, sql, &op.pk, column)? else {
             return Ok(Outcome::Conflict("row does not exist for update".into()));
         };
+        if column_winner(conn, meta, &op.pk, column, self.has_baseline)?.is_none()
+            && presence_winner(conn, meta, &op.pk, self.has_baseline)?.is_none()
+        {
+            return Ok(Outcome::Conflict(
+                "row exists outside the replication log".into(),
+            ));
+        }
         let context = ResolveContext {
             table: &meta.name,
             column,
@@ -1928,7 +2071,7 @@ pub(crate) fn presence_winner(
 ) -> Result<Option<Winner>> {
     let mut statement = conn.prepare_cached(
         "SELECT lamport, origin_id, counter, kind FROM _replicord_ops
-         WHERE table_name = ?1 AND pk = ?2 AND kind IN (1, 3)
+         WHERE table_name = ?1 AND pk = ?2 AND kind IN (1, 3) AND status <> 1
          ORDER BY lamport DESC, origin_id DESC, counter DESC LIMIT 1",
     )?;
     let row = statement
@@ -2011,6 +2154,7 @@ pub(crate) fn column_winner(
     let mut statement = conn.prepare_cached(
         "SELECT lamport, origin_id, counter FROM _replicord_ops
          WHERE table_name = ?1 AND pk = ?2 AND (kind = 1 OR (kind = 2 AND column_name = ?3))
+           AND status <> 1
          ORDER BY lamport DESC, origin_id DESC, counter DESC LIMIT 1",
     )?;
     let row = statement

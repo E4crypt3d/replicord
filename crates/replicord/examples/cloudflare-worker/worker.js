@@ -9,7 +9,15 @@
 //   wrangler deploy
 //
 // Client side:
-//   wss://<worker-host>/replicord, max_frame_bytes <= 1 MiB (see docs).
+//   wss://<worker-host>/replicord. Set max_frame_bytes <= 32 MiB, the
+//   Workers WebSocket message limit; the default 16 MiB already fits.
+//
+// ORIGIN_HOST must resolve to a public, non-Cloudflare-proxied address
+// (typically a DNS-only record). Workers cannot open outbound TCP sockets to
+// localhost, private network addresses, or Cloudflare IP ranges, so a Tunnel or
+// orange-cloud hostname is refused. The origin must accept plaintext TCP or a
+// public-CA TLS certificate; Replicord's mutual-TLS listener cannot
+// authenticate a Worker. Restrict the origin firewall as well as the token.
 
 import { connect } from "cloudflare:sockets";
 
@@ -43,24 +51,37 @@ export default {
     }
 
     const [client, server] = Object.values(new WebSocketPair());
+    // Current compatibility dates deliver binary frames as Blob by default;
+    // ArrayBuffer keeps the relay synchronous and preserves message order.
+    server.binaryType = "arraybuffer";
     server.accept();
 
-    const socket = connect(
-      {
-        hostname: env.ORIGIN_HOST,
-        port: Number(env.ORIGIN_PORT || 443),
-      },
-      { secureTransport: env.ORIGIN_TLS === "false" ? "off" : "on" },
-    );
+    let socket;
+    try {
+      socket = connect(
+        {
+          hostname: env.ORIGIN_HOST,
+          port: Number(env.ORIGIN_PORT || 443),
+        },
+        { secureTransport: env.ORIGIN_TLS === "false" ? "off" : "on" },
+      );
+    } catch {
+      server.close(1011, "origin connection failed");
+      return new Response("origin connection failed", { status: 502 });
+    }
 
     const writer = socket.writable.getWriter();
     server.addEventListener("message", (event) => {
-      if (typeof event.data === "string") {
+      if (!(event.data instanceof ArrayBuffer)) {
         server.close(1003, "binary frames only");
         return;
       }
       writer.write(new Uint8Array(event.data)).catch(() => {
-        server.close(1011, "upstream write failed");
+        try {
+          server.close(1011, "upstream write failed");
+        } catch {
+          // Already closed by the peer.
+        }
       });
     });
     server.addEventListener("close", () => {

@@ -1,7 +1,7 @@
 # Conflicts
 
-Applying an operation never silently overwrites a different local value. What
-happens instead is chosen per table and, optionally, per column.
+Applying an operation never silently overwrites or deletes a different local
+value. What happens instead is chosen per table and, optionally, per column.
 
 ## Policies
 
@@ -26,12 +26,16 @@ the same history with two different rules would diverge.
 ## Report-only (default)
 
 An update is applied only if the local value still equals the operation's
-`before` value. Otherwise the operation is logged with status `conflict` and a
-row is written to `_replicord_conflicts` with the reason:
+`before` value. A delete is applied only if the local row still equals the
+delete's before image. A row with no logged or baseline provenance is refused by
+both. Otherwise the operation is logged with status `conflict` and a row is
+written to `_replicord_conflicts` with the reason:
 
 - `local value changed since the operation was created`
+- `row changed since the operation was created` (delete)
 - `row already exists with different values`
 - `row does not exist for update`
+- `row exists outside the replication log`
 - `constraint violation: ...`
 
 The local value is kept. Nothing is discarded: the operation remains in the
@@ -51,13 +55,28 @@ strictly increasing in causal order and intrinsic to each operation, so the
 winner does not depend on arrival order.
 
 - **Columns are independent.** Concurrent edits to different columns both
-  survive. The winner is computed per column from the operation log.
+  survive. The winner is computed per column from the operation log. When an
+  insert replaces an existing row, a column whose logged winner is newer than
+  the insert keeps its local value; the insert supplies only the columns it
+  actually outranks. This is what makes an insert and a concurrent column
+  update converge regardless of which arrives first.
 - **Presence is separate.** Inserts and deletes compete for row existence.
   A concurrent delete beats an update; an update cannot resurrect a deleted
   row, but a later insert can.
+- **Rows without provenance are untouchable.** A row that exists in the
+  database but has no insert, update, or baseline stamp (for example, a row
+  written before Replicord was added) is not overwritten or deleted by LWW.
+  The operation is recorded as `row exists outside the replication log`.
+  Seed such a database from a snapshot, or write the row after registration.
+  A custom resolver follows the same rule; it only runs when the row has
+  provenance.
 - **Losers are kept** in the log with status `superseded`, not reported as
   conflicts. They still participate in future comparisons, so a replica that
   receives history in a different order reaches the same result.
+- **Rejected operations are not winners.** An operation recorded as a conflict
+  did not write the row, so it is excluded from presence and column
+  comparisons. Otherwise the first refused overwrite would make an untracked
+  row look replicated and let the next one through.
 - **Local writes participate** without extra work; they are already in the log
   with their Lamport value.
 
