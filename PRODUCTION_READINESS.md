@@ -10,7 +10,8 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 | Business write + log atomicity | Same-transaction triggers; rollback tests | Proven |
 | Crash after commit before ack | Fault-stream + file-backed test | Proven |
 | Process kill (SIGKILL) | Uncommitted rollback and committed survival tests | Proven |
-| Power loss | No rig | Not proven |
+| Cold-start storage recovery | On-disk journal rollback, committed WAL replay, truncated/missing WAL consistency | Proven for simulated cold starts |
+| True power loss | No hardware rig | Not proven |
 | Idempotent apply | Duplicate and replay tests | Proven |
 | Deterministic LWW | Order-independence tests | Proven |
 | Report-only conflict visibility | Persisted records + tests | Proven |
@@ -26,7 +27,8 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 | Miri (core only) | Nightly 1.102, 19 lib tests | Proven for the pure-Rust core |
 | Disk full | `max_page_count` simulation, rollback and recovery test | Partial (not a real full filesystem) |
 | Read-only connection | `query_only`, typed failure and recovery | Partial (not a read-only mount) |
-| Multi-process writers | Two-process lock and write test | Partial (same replica, lock contention) |
+| Multi-process use | Two processes synchronizing over TCP; lock contention on one file | Proven for separate replicas and lock contention |
+| Tunnel transparency | Byte-preserving TCP relay synchronization | Proven locally |
 | Old peer ↔ new peer | No released version/fixture | Not proven |
 | Fuzzing | 60 s, 1.53M decoder inputs, no crash | Partial |
 | Long soak | 300 s, 273,105 rounds, 48,064 sessions, 18.5 MiB RSS | Partial (not hours) |
@@ -55,8 +57,9 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 
 These are ordered by data-safety risk:
 
-1. **Power-loss evidence.** Process kill is tested; true power loss is not. Do
-   not claim more than tested.
+1. **True power-loss evidence.** Process kill, on-disk journal rollback,
+   committed WAL replay, and truncated/missing WAL consistency are tested.
+   Physical power loss and storage firmware behavior are not.
 2. **Disk-full and lock behavior.** Add `PRAGMA max_page_count` and second
    connection tests.
 3. **Snapshot transfer and tombstone coverage.** Snapshot import and LWW merge

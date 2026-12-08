@@ -79,8 +79,8 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 | CRS-01 | Killed before commit | Process death | Business + log rows absent | `crash.rs` SIGKILL test | Tested |
 | CRS-02 | Killed during commit | Atomicity | Both or neither; SQLite journal | — | Gap |
 | CRS-03 | Killed after commit, before ack | Lost ack | Resend; dedupe | `crash.rs` + fault stream | Tested |
-| CRS-04 | Power loss during WAL checkpoint | Partial WAL | SQLite recovery on open | — | Gap |
-| CRS-05 | Power loss during log update | Transaction | Whole batch rollback | — | Gap |
+| CRS-04 | Power loss during WAL checkpoint | Partial WAL | Cold-start copy with committed WAL replays; truncated WAL stays consistent | `crash.rs` WAL tests | Tested (simulated) |
+| CRS-05 | Power loss during log update | Transaction | Whole batch rollback | `crash.rs` cold-start journal test | Tested (simulated) |
 | CRS-06 | Power loss after apply, before cursor | Same transaction | No cursor advance | — | Gap |
 | CRS-07 | Power loss after cursor, before commit | Same transaction | No commit | — | Gap |
 | CRS-08 | Disk full during transaction | `SQLITE_FULL` | Statement rollback; typed error | Page-limit test | Tested |
@@ -89,7 +89,7 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 | CRS-11 | Database locked by another process | `SQLITE_BUSY` | Timeout, then typed error | `crash`/`sqlite_failures` process test | Tested |
 | CRS-12 | Restore older backup | Clock/log mismatch | `CounterRegression`; explicit recovery | `maintenance.rs` | Tested |
 | CRS-13 | Copy database while open | Torn copy | Detect or restore; not guaranteed | — | Gap |
-| CRS-14 | Corrupt WAL | Recovery failure | Open fails; restore backup | — | Gap |
+| CRS-14 | Corrupt WAL | Recovery failure | Open fails or stays consistent; no partial business/log state | `crash.rs` truncated WAL test | Tested (simulated) |
 | CRS-15 | Missing WAL file | Recovery failure | Open fails or data lost; restore backup | — | Gap |
 | CRS-16 | Corrupt metadata | Decode/consistency | Typed `CorruptMetadata` | `edge_cases`, `maintenance` | Tested |
 | CRS-17 | Incomplete migration | Failure mid-migration | Transaction rollback; old version | — | Partial |

@@ -5,7 +5,7 @@ coverage tool (`cargo-llvm-cov`, tarpaulin) was available in this environment.
 
 ## Summary
 
-- 236 `#[test]` functions across 30 test binaries and unit-test modules.
+- 244 `#[test]` functions across 30 test binaries and unit-test modules.
 - 2 property tests with randomized seeds and delivery orders.
 - 3 proptest fuzz properties over arbitrary frame bytes and envelopes.
 - End-to-end tests over in-memory channels, loopback TCP, Unix sockets, mutual
@@ -38,7 +38,9 @@ cargo deny check advisories bans licenses sources # pass
 | Conflict policies | `tests/convergence.rs`, `tests/e2e.rs`, `tests/property.rs` | Report-only, LWW, custom resolvers, order independence, panicking resolver |
 | Durability and recovery | `tests/maintenance.rs`, `tests/edge_cases.rs` | Crash after commit before ack, clock/log regression, reset, pruning, restart |
 | Bounds | `tests/bounds.rs` | Frame/export/pending/peer/conflict limits, large values, batch limit |
-| Process death | `tests/crash.rs` | SIGKILL before commit, SIGKILL after commit, reopen and verify |
+| Process death and cold start | `tests/crash.rs` | SIGKILL, rollback journal recovery, committed WAL replay, truncated and missing WAL consistency |
+| Process-level TCP | `tests/process_net.rs` | Two processes, two files, real listener, synchronization and exit |
+| Tunnel relay | `tests/relay.rs` | Byte-preserving TCP relay between two replicas |
 | Snapshots | `tests/snapshot.rs` | Export/import/merge, digest, limits, LWW provenance, tombstones, chained snapshots, foreign keys, rollback, reopen, reset |
 | SQLite failure injection | `tests/sqlite_failures.rs` | Page-limit exhaustion rollback and recovery, write-lock timeout, `query_only` writes |
 | Wire compatibility | `tests/wire_fixture.rs` | Frozen bytes for handshake, operations, acknowledgement, done, abort |

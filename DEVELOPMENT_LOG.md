@@ -37,6 +37,8 @@ risks. No entry claims work that has no evidence.
 - Implemented safe LWW snapshot merge, honoring per-column policies and
   refusing targets with pending operations, pruning boundaries, baselines, or
   overlapping rows without provenance.
+- Added cold-start journal/WAL crash tests, a byte-preserving TCP relay test,
+  and a two-process TCP synchronization test.
 - Fixed chained snapshots dropping tombstones, FK ordering during import,
   capture during import, rekey collisions with snapshot provenance, and merge
   over report-only/custom columns.
