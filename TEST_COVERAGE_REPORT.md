@@ -5,7 +5,7 @@ coverage tool (`cargo-llvm-cov`, tarpaulin) was available in this environment.
 
 ## Summary
 
-- 175 `#[test]` functions across 30 test binaries and unit-test modules.
+- 216 `#[test]` functions across 30 test binaries and unit-test modules.
 - 2 property tests with randomized seeds and delivery orders.
 - 3 proptest fuzz properties over arbitrary frame bytes and envelopes.
 - End-to-end tests over in-memory channels, loopback TCP, Unix sockets, mutual
@@ -39,6 +39,7 @@ cargo deny check advisories bans licenses sources # pass
 | Durability and recovery | `tests/maintenance.rs`, `tests/edge_cases.rs` | Crash after commit before ack, clock/log regression, reset, pruning, restart |
 | Bounds | `tests/bounds.rs` | Frame/export/pending/peer/conflict limits, large values, batch limit |
 | Process death | `tests/crash.rs` | SIGKILL before commit, SIGKILL after commit, reopen and verify |
+| Snapshots | `tests/snapshot.rs` | Export/import, digest, limits, LWW provenance, tombstones, chained snapshots, rollback, reopen, reset |
 | SQLite failure injection | `tests/sqlite_failures.rs` | Page-limit exhaustion rollback and recovery, write-lock timeout, `query_only` writes |
 | Wire compatibility | `tests/wire_fixture.rs` | Frozen bytes for handshake, operations, acknowledgement, done, abort |
 | TLS negative paths | `tests/tls.rs` | Untrusted certificates, wrong server name, expired certificate |

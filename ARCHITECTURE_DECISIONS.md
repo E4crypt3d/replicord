@@ -96,6 +96,6 @@ details are in `docs/architecture.md`; distributed semantics in
 
 ## ADR-11 — Metadata migrations are forward-only and transactional
 
-- Decision: versioned metadata, v1→v2→v3→v4 chain, newer versions rejected.
+- Decision: versioned metadata, v1→v2→v3→v4→v5 chain, newer versions rejected.
 - Consequence: no downgrade. An old binary cannot open a newer database; this is
   deliberate and tested.

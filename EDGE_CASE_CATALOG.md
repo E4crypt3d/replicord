@@ -325,3 +325,39 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 - A fixed finding keeps its regression test forever.
 - The catalog is updated whenever a bug, a new failure mode, or a new test is
   found. It is not a marketing artifact.
+
+## K. Snapshot onboarding
+
+| ID | Scenario | Failure mechanism | Expected / invariant | Evidence | Status |
+|---|---|---|---|---|---|
+| SNAP-01 | Import into a fresh replica | No local history | Rows, clock, Lamport, baseline installed atomically | `a_fresh_replica...` | Tested |
+| SNAP-02 | Import into a replica with rows | Local data loss | Refused before writing | `a_snapshot_over_local_rows...` | Tested |
+| SNAP-03 | Import over an existing baseline | Double baseline | Refused | `a_snapshot_over_a_baseline...` | Tested |
+| SNAP-04 | Import into the source identity | Self-import | Refused | `a_snapshot_cannot_be_imported...` | Tested |
+| SNAP-05 | Different schema fingerprint | Shape mismatch | Refused with `SnapshotSchemaMismatch` | `a_snapshot_with_a_different_schema...` | Tested |
+| SNAP-06 | Different registered table set | Contract mismatch | Refused | `a_snapshot_with_extra_registered_tables...` | Tested |
+| SNAP-07 | Tampered row value | Digest mismatch | Refused | `a_tampered_snapshot...` | Tested |
+| SNAP-08 | Truncated or arbitrary bytes | Decoder | Typed error or rejection, no panic | `snapshot_decode_never_panics...` | Tested |
+| SNAP-09 | Oversized input | Memory bound | Refused before deserialization | `snapshot_decode_rejects_oversized_input` | Tested |
+| SNAP-10 | Row or byte limit | Resource limit | Refused during export/validate | `snapshot_export_bounds...` | Tested |
+| SNAP-11 | Constraint failure during import | Partial import | Whole transaction rolls back | `an_import_that_violates_a_constraint...` | Tested |
+| SNAP-12 | Retry after a failed import | Stale temporary state | No rows or baseline remain; retry succeeds | `a_retry_after_a_failed_import...` | Tested |
+| SNAP-13 | Row without capture provenance | Invented history | Refused with `SnapshotUnsupported` | `rows_that_predate_capture...` | Tested |
+| SNAP-14 | Table with only a primary key | Zero column stamps | Valid | `a_table_with_only_a_primary_key...` | Tested |
+| SNAP-15 | Composite primary key / WITHOUT ROWID | Key handling | Valid | `a_snapshot_works_with_a_composite...` | Tested |
+| SNAP-16 | BLOB/TEXT/REAL values | Storage class | Preserved | `a_snapshot_preserves_storage_classes` | Tested |
+| SNAP-17 | Later LWW update | Baseline vs logged | Greater stamp wins | `a_snapshot_records_column_winners...` | Tested |
+| SNAP-18 | Later LWW delete | Presence stamp | Greater stamp wins, stale delete loses | `later_deletes_and_inserts...` | Tested |
+| SNAP-19 | Stale insert after a deleted row | Resurrection | Tombstone wins | `a_snapshot_carries_tombstones...` | Tested |
+| SNAP-20 | Delete then reinsert | Contradictory provenance | Row is present, no tombstone | `a_reinserted_row_is_not_also...` | Tested |
+| SNAP-21 | Local write after import | Counter/Lamport | New identity counter starts at 1 | `local_writes_after_import...` | Tested |
+| SNAP-22 | Reopen after import | Baseline verification | Open succeeds and writes continue | `a_snapshot_reopens_with_a_valid_baseline` | Tested |
+| SNAP-23 | Chained snapshot | Baseline provenance | A target can export its own snapshot | `local_writes_after_import...` | Tested |
+| SNAP-24 | Source pruned, LWW winners retained | Provenance | Export still works | `a_pruned_lww_source...` | Tested |
+| SNAP-25 | Source pruned, report-only rows | Winner removed | Export refuses; peer gets `HistoryPruned` | `a_peer_behind_the_snapshot_base...` | Tested |
+| SNAP-26 | Target has peer progress | Ambiguous target | Refused | `import_refuses_a_target_with_peer_progress...` | Tested |
+| SNAP-27 | Target has a pruning boundary | Ambiguous target | Refused | same test | Tested |
+| SNAP-28 | Reset then import a different snapshot | Old baseline remains | `reset_replication_metadata` clears baseline; import works | `reset_allows_a_different_snapshot...` | Tested |
+| SNAP-29 | Snapshot clone serves a peer behind its base | Missing history | `HistoryPruned`, no suffix | `a_peer_behind_the_snapshot_base...` | Tested |
+| SNAP-30 | Import merges into a non-empty replica | Not implemented | Refused explicitly | Design in `docs/snapshot.md` | Documented |
+| SNAP-31 | Chained snapshot of a deleted row | Tombstone only in baseline | Tombstone copied to the next snapshot | `chained_snapshots_keep_tombstones` | Tested (fixed) |

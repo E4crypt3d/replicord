@@ -59,6 +59,15 @@ replica would need to build the current state. Bootstrap new replicas before
 pruning, keep a retention window large enough for expected onboarding, or seed a
 new replica from a consistent copy as described below.
 
+## Seeding a new replica from a snapshot
+
+`Replica::snapshot` exports a logical snapshot with row and column provenance.
+Encode it with `Snapshot::encode`, transfer it by any channel, and import it into
+a fresh replica with `import_snapshot`. The target must have no operations,
+peer progress, conflicts, pruning boundaries, or rows. A snapshot target cannot
+serve operations below the snapshot's base vector; another peer that needs them
+must be snapshotted separately.
+
 ## Seeding a new replica from a copy
 
 This is a manual bootstrap, not ordinary synchronization. It is the only

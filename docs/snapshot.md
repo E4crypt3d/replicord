@@ -1,8 +1,11 @@
 # Snapshot onboarding (design)
 
-Status: **design only. Not implemented, not exposed, not tested.** This
-document exists so the next implementation starts from explicit safety
-conditions instead of an ad-hoc "copy the rows" path.
+Status: **implemented for fresh targets.** `Replica::snapshot`,
+`Replica::import_snapshot`, and `Snapshot::encode/decode` exist. A snapshot can
+only be imported into a replica with no operations, no peer progress, no
+conflicts, no pruning boundaries, and no rows. Merge into a non-empty replica,
+protocol-level transfer, and deletion of absent rows remain unimplemented.
+This document keeps the safety conditions and the remaining work explicit.
 
 ## Problem
 
@@ -14,6 +17,37 @@ current state from the log; `ops_after` returns `HistoryPruned`.
 A snapshot lets a new replica start from the current logical state instead of
 the whole history, without copying the SQLite file and without a central
 service.
+
+## Implemented behavior
+
+- Export is one immediate transaction over all registered tables.
+- Each row carries its full values, its presence stamp, and a stamp for every
+  non-primary-key column. Deleted rows are carried as tombstones with their
+  delete stamps, so a stale insert cannot resurrect them. Export refuses rows
+  that predate capture instead of inventing provenance.
+- Import validates the format, digest, schema fingerprint, limits, table set,
+  column order, primary-key consistency, and target emptiness.
+- Import writes rows with capture suppressed, records baseline presence and
+  column stamps, sets the clock to the base vector, records pruning boundaries,
+  and raises the Lamport clock. One transaction covers all of it.
+- Later LWW decisions compare the logged winner and the baseline stamp and take
+  the greater one. A concurrent operation older than the baseline loses; a
+  newer one wins.
+- A snapshot target can be reopened, can accept later incremental operations,
+  and can export a chained snapshot.
+- A peer that needs history below the base gets `HistoryPruned`; the target
+  cannot serve history it never held.
+
+## Not implemented
+
+- Import into a replica that already has rows or a baseline. It is refused.
+- Merging into a replica that already has rows. Import refuses it. (Deleted
+  rows from the source are represented by tombstones; local rows not in the
+  snapshot are never deleted.)
+- A snapshot message in the wire protocol. Applications transfer the encoded
+  bytes themselves.
+- Snapshot of rows whose winning operation was pruned from a report-only table.
+  LWW winners are retained by `prune_history` and can be snapshotted.
 
 ## Scope
 
@@ -31,8 +65,9 @@ Out of scope:
 - Repairing a replica that has diverged and has its own newer writes. That needs
   a diff, not a snapshot.
 - Using a snapshot as a backup or as a replacement for normal incremental sync.
-- Deleting local rows that are absent from the snapshot. Absence is not a
-  tombstone; treating it as one could destroy a concurrent local insert.
+- Deleting local rows that are absent from the snapshot. For a target that
+  already has rows, absence is not a tombstone; treating it as one could destroy
+  a concurrent local insert. Import refuses such a target instead.
 - Snapshotting unregistered tables, virtual tables, or tables with generated
   columns.
 

@@ -18,8 +18,8 @@ mod vv;
 pub use error::{AbortCode, Error, Result};
 pub use id::{OpId, PeerId};
 pub use op::{
-    Change, ChangeKind, LocalOrigin, Op, MAX_IDENTIFIER_LEN, MAX_PK_VALUES, MAX_ROW_BYTES,
-    MAX_ROW_VALUES, MAX_VALUE_BYTES,
+    Change, ChangeKind, LocalOrigin, Op, MAX_COUNTER, MAX_IDENTIFIER_LEN, MAX_PK_VALUES,
+    MAX_ROW_BYTES, MAX_ROW_VALUES, MAX_VALUE_BYTES,
 };
 pub use protocol::{
     Abort, Ack, Handshake, Message, OpsBatch, DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_OPS_PER_BATCH,

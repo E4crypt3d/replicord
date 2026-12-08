@@ -18,7 +18,7 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 | Transport independence | In-memory, TCP, Unix, TLS, WebSocket, WSS | Proven on loopback |
 | Memory bounds | Frame, export, pending, peers, values, conflicts | Proven by tests |
 | File-backed performance | 16.4k rows/s bulk; 0.16 ms/commit per row | Partial (one machine) |
-| Schema migration | v1→v2→v3→v4 fixture | Proven |
+| Schema migration | v1→v2→v3→v4→v5 fixture | Proven |
 | MSRV | 1.89 all features | Proven |
 | System SQLite | 3.46.1 full test suite | Proven |
 | Miri (core only) | Nightly 1.102, 19 lib tests | Proven for the pure-Rust core |
@@ -57,9 +57,10 @@ These are ordered by data-safety risk:
    not claim more than tested.
 2. **Disk-full and lock behavior.** Add `PRAGMA max_page_count` and second
    connection tests.
-3. **Snapshot onboarding.** Without it, pruning and new peers are incompatible.
-   Design: `docs/snapshot.md`. Implementation and tests are the next phase.
-4. **Compatibility fixture.** Freeze protocol v1/metadata v4 and test an old
+3. **Snapshot merge onboarding.** Fresh-target snapshot import is implemented
+   and tested; importing over local rows, deleting absent rows, and protocol
+   transfer are not.
+4. **Compatibility fixture.** Freeze protocol v1/metadata v5 and test an old
    transcript against the current build.
 5. **Fuzz and soak.** A dedicated `cargo-fuzz` target and an hours-long soak.
 6. **CI matrix.** MSRV all-features, x86_64, macOS/Windows compile checks, Miri

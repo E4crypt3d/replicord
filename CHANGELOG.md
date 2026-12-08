@@ -78,6 +78,12 @@ First implementation of the replication engine.
   copy. It is not a synchronization path and must not be used on a live writer.
 - A session whose peer needs a pruned prefix aborts both sides with
   `HistoryPruned` instead of leaving the peer waiting.
+- Logical snapshots for fresh replicas: `Replica::snapshot`,
+  `Replica::import_snapshot`, and `Snapshot::encode/decode`. Rows carry
+  presence and per-column winning stamps; deleted rows are carried as
+  tombstones. LWW decisions compare baseline and logged stamps. Import is
+  transactional and refuses non-empty targets.
+- Metadata v5 adds baseline tables. Migration from v1–v4 is automatic.
 - Metadata v4 records the per-origin pruning boundary, so `ops_after` rejects a
   peer that needs a deleted prefix even when old LWW winner operations were
   retained. Migration from v1/v2/v3 is automatic.

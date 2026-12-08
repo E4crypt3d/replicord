@@ -332,7 +332,7 @@ fn metadata_version_one_is_migrated_forward() {
             |row| row.get(0),
         )
         .expect("version");
-    assert_eq!(version, 4);
+    assert_eq!(version, 5);
 
     replica.connection().execute_batch(SCHEMA).expect("schema");
     let meta = replica.register_table("notes").expect("register");

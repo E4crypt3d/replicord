@@ -1,12 +1,12 @@
 use rusqlite::{Connection, OptionalExtension};
 use sha2::{Digest, Sha256};
 
-use replicord_core::{PeerId, WIRE_VERSION};
+use replicord_core::{PeerId, VersionVector, WIRE_VERSION};
 
 use crate::error::{Error, Result};
 
 /// On-disk layout version of the replication metadata tables.
-pub const METADATA_SCHEMA_VERSION: i64 = 4;
+pub const METADATA_SCHEMA_VERSION: i64 = 5;
 
 const DDL: &str = r#"
 CREATE TABLE IF NOT EXISTS _replicord_state (
@@ -80,6 +80,34 @@ CREATE TABLE IF NOT EXISTS _replicord_gc (
     origin_id      BLOB    PRIMARY KEY CHECK (length(origin_id) = 32),
     pruned_through INTEGER NOT NULL CHECK (pruned_through >= 0)
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS _replicord_baseline (
+    id          INTEGER PRIMARY KEY CHECK (id = 0),
+    snapshot_id BLOB    NOT NULL CHECK (length(snapshot_id) = 32),
+    source      BLOB    NOT NULL CHECK (length(source) = 32),
+    base        BLOB    NOT NULL,
+    lamport     INTEGER NOT NULL CHECK (lamport >= 0)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS _replicord_baseline_presence (
+    table_name TEXT    NOT NULL,
+    pk         BLOB    NOT NULL,
+    kind       INTEGER NOT NULL,
+    lamport    INTEGER NOT NULL,
+    origin_id  BLOB    NOT NULL CHECK (length(origin_id) = 32),
+    counter    INTEGER NOT NULL,
+    PRIMARY KEY (table_name, pk)
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS _replicord_baseline_column (
+    table_name  TEXT    NOT NULL,
+    pk          BLOB    NOT NULL,
+    column_name TEXT    NOT NULL,
+    lamport     INTEGER NOT NULL,
+    origin_id   BLOB    NOT NULL CHECK (length(origin_id) = 32),
+    counter     INTEGER NOT NULL,
+    PRIMARY KEY (table_name, pk, column_name)
+) STRICT;
 "#;
 
 fn migrate(conn: &Connection, from: i64) -> Result<()> {
@@ -122,6 +150,39 @@ fn migrate(conn: &Connection, from: i64) -> Result<()> {
                 tx.commit()?;
                 version = 4;
             }
+            4 => {
+                let tx = conn.unchecked_transaction()?;
+                tx.execute_batch(
+                    "CREATE TABLE IF NOT EXISTS _replicord_baseline (
+                         id          INTEGER PRIMARY KEY CHECK (id = 0),
+                         snapshot_id BLOB    NOT NULL CHECK (length(snapshot_id) = 32),
+                         source      BLOB    NOT NULL CHECK (length(source) = 32),
+                         base        BLOB    NOT NULL,
+                         lamport     INTEGER NOT NULL CHECK (lamport >= 0)
+                     ) STRICT;
+                     CREATE TABLE IF NOT EXISTS _replicord_baseline_presence (
+                         table_name TEXT    NOT NULL,
+                         pk         BLOB    NOT NULL,
+                         kind       INTEGER NOT NULL,
+                         lamport    INTEGER NOT NULL,
+                         origin_id  BLOB    NOT NULL CHECK (length(origin_id) = 32),
+                         counter    INTEGER NOT NULL,
+                         PRIMARY KEY (table_name, pk)
+                     ) STRICT;
+                     CREATE TABLE IF NOT EXISTS _replicord_baseline_column (
+                         table_name  TEXT    NOT NULL,
+                         pk          BLOB    NOT NULL,
+                         column_name TEXT    NOT NULL,
+                         lamport     INTEGER NOT NULL,
+                         origin_id   BLOB    NOT NULL CHECK (length(origin_id) = 32),
+                         counter     INTEGER NOT NULL,
+                         PRIMARY KEY (table_name, pk, column_name)
+                     ) STRICT;
+                     UPDATE _replicord_state SET schema_version = 5 WHERE id = 0;",
+                )?;
+                tx.commit()?;
+                version = 5;
+            }
             other => return Err(Error::MetadataUnsupported { found: other }),
         }
     }
@@ -132,7 +193,24 @@ fn migrate(conn: &Connection, from: i64) -> Result<()> {
 /// prefix must be the newest operation in the log, and every origin in the log
 /// must have a clock row. A restored-from-backup database can violate this,
 /// because its counters and log can come from different points in time.
+pub(crate) fn load_baseline_base(conn: &Connection) -> Result<Option<VersionVector>> {
+    let encoded: Option<Vec<u8>> = conn
+        .query_row(
+            "SELECT base FROM _replicord_baseline WHERE id = 0",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    encoded
+        .map(|bytes| {
+            postcard::from_bytes::<VersionVector>(&bytes)
+                .map_err(|error| Error::CorruptMetadata(format!("snapshot base: {error}")))
+        })
+        .transpose()
+}
+
 pub fn verify_clock_against_log(conn: &Connection) -> Result<()> {
+    let baseline = load_baseline_base(conn)?;
     let mut statement = conn.prepare(
         "SELECT c.origin_id, c.applied,
                 COALESCE((SELECT MAX(o.counter) FROM _replicord_ops o
@@ -155,11 +233,16 @@ pub fn verify_clock_against_log(conn: &Connection) -> Result<()> {
         let logged = u64::try_from(logged)
             .map_err(|_| Error::CorruptMetadata("negative logged counter".into()))?;
         if applied != logged {
-            return Err(Error::CounterRegression {
-                origin: origin.to_hex(),
-                clock: applied,
-                logged,
-            });
+            let covered = baseline
+                .as_ref()
+                .is_some_and(|base| applied <= base.get(&origin) && logged <= applied);
+            if !covered {
+                return Err(Error::CounterRegression {
+                    origin: origin.to_hex(),
+                    clock: applied,
+                    logged,
+                });
+            }
         }
     }
 
@@ -309,6 +392,9 @@ pub fn reset_replication_metadata(path: &std::path::Path) -> Result<()> {
          DELETE FROM _replicord_conflicts;
          DELETE FROM _replicord_peers;
          DELETE FROM _replicord_gc;
+         DELETE FROM _replicord_baseline;
+         DELETE FROM _replicord_baseline_presence;
+         DELETE FROM _replicord_baseline_column;
          DELETE FROM _replicord_clock;
          UPDATE _replicord_state SET lamport = 0 WHERE id = 0;",
     )?;

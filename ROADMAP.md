@@ -15,12 +15,13 @@ complete only when its tests and documentation exist.
      after-commit, and mid-session.
    - Document that true power loss is not simulated.
 3. **History onboarding.**
-   - The format and safety conditions are designed in `docs/snapshot.md`.
-   - Implement it behind protocol-version negotiation; a snapshot into an empty
-     replica comes first, merge semantics later.
+   - Fresh-target snapshot import is implemented with row/column provenance and
+     rejection of non-empty targets (`docs/snapshot.md`).
+   - Next: merge into a replica with existing rows, tombstones for absent rows,
+     and an optional protocol message for transfer.
    - No database-file copy and no fabricated operations in the log.
 4. **Compatibility fixtures.**
-   - Freeze wire protocol v1 and metadata v4 fixtures.
+   - Freeze wire protocol v1 and metadata v5 fixtures.
    - Add a `replicord-compat` test binary that runs the current peer against a
      recorded peer transcript.
 5. **Fuzzing and soak.**

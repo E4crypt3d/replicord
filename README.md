@@ -70,6 +70,8 @@ deploy this as the only copy of data.
   Use UUID/ULID keys when several replicas insert rows.
 - No certificate rotation or revocation list; a peer is revoked by removing its
   certificate from the pinned set.
+- A snapshot can seed a fresh replica, not merge into one with local rows. A
+  snapshot target cannot serve history below its base vector.
 - No production-readiness claim. Read [Limitations](docs/limitations.md) before
   relying on the crate.
 
@@ -96,7 +98,7 @@ designing around the crate.
 - [Distributed design](DISTRIBUTED_SYSTEMS_DESIGN.md), [failure recovery
   matrix](FAILURE_RECOVERY_MATRIX.md), and [compatibility matrix](COMPATIBILITY_MATRIX.md).
 - [Edge case catalog](EDGE_CASE_CATALOG.md) and [test coverage](TEST_COVERAGE_REPORT.md).
-- [Snapshot onboarding design](docs/snapshot.md) (design only).
+- [Snapshot onboarding](docs/snapshot.md) for fresh replicas.
 - [Roadmap](ROADMAP.md), [development log](DEVELOPMENT_LOG.md), [production
   readiness](PRODUCTION_READINESS.md).
 - [Research and decisions](research.md), [plan](plan.md), [checklist](todo.md).

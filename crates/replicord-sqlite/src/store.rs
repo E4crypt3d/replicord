@@ -79,15 +79,16 @@ impl ReplicaConfig {
 /// connection with the capture functions registered), because the capture
 /// triggers call a connection-scoped function.
 pub struct Replica {
-    conn: Connection,
-    peer_id: PeerId,
-    capture: Arc<AtomicBool>,
-    tables: TableRegistry,
-    fingerprint: [u8; 32],
+    pub(crate) conn: Connection,
+    pub(crate) peer_id: PeerId,
+    pub(crate) capture: Arc<AtomicBool>,
+    pub(crate) tables: TableRegistry,
+    pub(crate) fingerprint: [u8; 32],
+    pub(crate) has_baseline: bool,
     max_pending_ops: usize,
     max_pending_bytes: usize,
     max_known_peers: usize,
-    sql: std::collections::BTreeMap<String, TableSql>,
+    pub(crate) sql: std::collections::BTreeMap<String, TableSql>,
     resolvers: ResolverRegistry,
 }
 
@@ -164,6 +165,11 @@ impl Replica {
             tables.values().any(|meta| policy_is_resolved(&meta.policy)),
         )?;
         let fingerprint = schema::global_fingerprint(&tables)?;
+        let has_baseline: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM _replicord_baseline WHERE id = 0)",
+            [],
+            |row| row.get(0),
+        )?;
         let sql = tables
             .values()
             .map(|meta| (meta.name.clone(), build_table_sql(meta)))
@@ -175,6 +181,7 @@ impl Replica {
             capture,
             tables,
             fingerprint,
+            has_baseline,
             max_pending_ops: config.max_pending_ops,
             max_pending_bytes: config.max_pending_bytes,
             max_known_peers: config.max_known_peers,
@@ -261,6 +268,23 @@ impl Replica {
         table: &str,
         policy: TablePolicy,
     ) -> Result<TableMeta> {
+        let lower = table.to_ascii_lowercase();
+        if lower.starts_with("_replicord_") || lower.starts_with("sqlite_") {
+            return Err(Error::UnsupportedTable {
+                table: table.to_owned(),
+                reason: "reserved metadata or SQLite table namespace".into(),
+            });
+        }
+        if self
+            .tables
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case(table) && name != table)
+        {
+            return Err(Error::UnsupportedTable {
+                table: table.to_owned(),
+                reason: "the table is already registered under a different case".into(),
+            });
+        }
         let mut inspected = meta::inspect_table(&self.conn, table)?;
         if let Some(existing) = self.tables.get(table) {
             if existing.fingerprint != inspected.fingerprint {
@@ -358,21 +382,27 @@ impl Replica {
     /// it will refuse to synchronize because the schema fingerprint changed.
     /// Call this on every replica before dropping the table.
     pub fn unregister_table(&mut self, table: &str) -> Result<bool> {
+        let key = self
+            .tables
+            .keys()
+            .find(|name| name.eq_ignore_ascii_case(table))
+            .cloned()
+            .unwrap_or_else(|| table.to_owned());
         let tx = ImmediateTx::begin(&self.conn)?;
-        capture::drop_capture_triggers(tx.conn, table)?;
+        capture::drop_capture_triggers(tx.conn, &key)?;
         for (op, _) in load_pending(tx.conn)? {
-            if op.table == table {
+            if op.table.eq_ignore_ascii_case(&key) {
                 delete_pending(tx.conn, op.id)?;
             }
         }
         let deleted = tx.conn.execute(
             "DELETE FROM _replicord_tables WHERE table_name = ?1",
-            [table],
+            [&key],
         )?;
         tx.commit()?;
 
-        self.tables.remove(table);
-        self.sql.remove(table);
+        self.tables.remove(&key);
+        self.sql.remove(&key);
         schema::ensure_winner_index(
             &self.conn,
             self.tables
@@ -1083,7 +1113,7 @@ impl Replica {
         row: &[SqlValue],
     ) -> Result<Outcome> {
         let incoming = stamp_of(op);
-        let winner = presence_winner(conn, meta, &op.pk)?;
+        let winner = presence_winner(conn, meta, &op.pk, self.has_baseline)?;
         match read_row(conn, sql, meta.columns.len(), &op.pk)? {
             Some(existing) => match winner {
                 Some(winner) if incoming > winner.stamp => {
@@ -1124,7 +1154,7 @@ impl Replica {
             return Ok(Outcome::Noop);
         }
         let incoming = stamp_of(op);
-        if let Some(winner) = presence_winner(conn, meta, &op.pk)? {
+        if let Some(winner) = presence_winner(conn, meta, &op.pk, self.has_baseline)? {
             if incoming <= winner.stamp {
                 return Ok(Outcome::Superseded);
             }
@@ -1153,15 +1183,19 @@ impl Replica {
         let incoming = stamp_of(op);
         let current = read_column(conn, sql, &op.pk, column)?;
         let Some(current) = current else {
-            return Ok(match presence_winner(conn, meta, &op.pk)? {
-                Some(winner) if winner.kind == ChangeKind::Delete && incoming > winner.stamp => {
-                    Outcome::Conflict("update of a deleted row".into())
-                }
-                Some(_) => Outcome::Superseded,
-                None => Outcome::Conflict("row does not exist for update".into()),
-            });
+            return Ok(
+                match presence_winner(conn, meta, &op.pk, self.has_baseline)? {
+                    Some(winner)
+                        if winner.kind == ChangeKind::Delete && incoming > winner.stamp =>
+                    {
+                        Outcome::Conflict("update of a deleted row".into())
+                    }
+                    Some(_) => Outcome::Superseded,
+                    None => Outcome::Conflict("row does not exist for update".into()),
+                },
+            );
         };
-        if let Some(winner) = column_winner(conn, meta, &op.pk, column)? {
+        if let Some(winner) = column_winner(conn, meta, &op.pk, column, self.has_baseline)? {
             if incoming <= winner {
                 return Ok(Outcome::Superseded);
             }
@@ -1407,13 +1441,13 @@ fn check_sqlite_version() -> Result<()> {
 /// A deferred transaction that upgrades to a write lock can fail with
 /// `SQLITE_BUSY` after doing work; `BEGIN IMMEDIATE` serializes writers up
 /// front. The guard rolls back if the transaction is dropped without commit.
-struct ImmediateTx<'c> {
-    conn: &'c Connection,
+pub(crate) struct ImmediateTx<'c> {
+    pub(crate) conn: &'c Connection,
     active: bool,
 }
 
 impl<'c> ImmediateTx<'c> {
-    fn begin(conn: &'c Connection) -> Result<Self> {
+    pub(crate) fn begin(conn: &'c Connection) -> Result<Self> {
         if !conn.is_autocommit() {
             return Err(Error::NestedTransaction);
         }
@@ -1421,7 +1455,7 @@ impl<'c> ImmediateTx<'c> {
         Ok(Self { conn, active: true })
     }
 
-    fn commit(mut self) -> Result<()> {
+    pub(crate) fn commit(mut self) -> Result<()> {
         self.conn.execute_batch("COMMIT")?;
         self.active = false;
         Ok(())
@@ -1437,13 +1471,13 @@ impl Drop for ImmediateTx<'_> {
 }
 
 /// Suppresses capture for the duration of an apply transaction.
-struct CaptureOff {
+pub(crate) struct CaptureOff {
     flag: Arc<AtomicBool>,
     previous: bool,
 }
 
 impl CaptureOff {
-    fn new(flag: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(flag: Arc<AtomicBool>) -> Self {
         let previous = flag.swap(false, Ordering::SeqCst);
         Self { flag, previous }
     }
@@ -1455,7 +1489,7 @@ impl Drop for CaptureOff {
     }
 }
 
-fn read_clock(conn: &Connection) -> Result<VersionVector> {
+pub(crate) fn read_clock(conn: &Connection) -> Result<VersionVector> {
     let mut statement =
         conn.prepare_cached("SELECT origin_id, applied FROM _replicord_clock WHERE applied > 0")?;
     let rows = statement
@@ -1516,7 +1550,7 @@ fn read_deps_range(
     Ok(deps)
 }
 
-fn persist_clock(conn: &Connection, clock: &VersionVector) -> Result<()> {
+pub(crate) fn persist_clock(conn: &Connection, clock: &VersionVector) -> Result<()> {
     let mut statement = conn.prepare_cached(
         "INSERT INTO _replicord_clock(origin_id, applied) VALUES (?1, ?2)
          ON CONFLICT(origin_id) DO UPDATE SET applied = excluded.applied
@@ -1748,8 +1782,8 @@ fn pk_predicate(meta: &TableMeta, first_param: usize) -> String {
 /// Apply runs one statement per operation; formatted SQL on that path would
 /// allocate and defeat `prepare_cached`.
 #[derive(Clone, Debug)]
-struct TableSql {
-    insert: String,
+pub(crate) struct TableSql {
+    pub(crate) insert: String,
     delete: String,
     select_all: String,
     update_lww: std::collections::BTreeMap<String, String>,
@@ -1849,16 +1883,16 @@ fn read_column(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Stamp {
-    lamport: u64,
-    origin: PeerId,
-    counter: u64,
+pub(crate) struct Stamp {
+    pub(crate) lamport: u64,
+    pub(crate) origin: PeerId,
+    pub(crate) counter: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
-struct Winner {
-    stamp: Stamp,
-    kind: ChangeKind,
+pub(crate) struct Winner {
+    pub(crate) stamp: Stamp,
+    pub(crate) kind: ChangeKind,
 }
 
 fn stamp_of(op: &Op) -> Stamp {
@@ -1870,7 +1904,12 @@ fn stamp_of(op: &Op) -> Stamp {
 }
 
 /// Latest insert/delete for a row, used for presence decisions.
-fn presence_winner(conn: &Connection, meta: &TableMeta, pk: &[SqlValue]) -> Result<Option<Winner>> {
+pub(crate) fn presence_winner(
+    conn: &Connection,
+    meta: &TableMeta,
+    pk: &[SqlValue],
+    baseline: bool,
+) -> Result<Option<Winner>> {
     let mut statement = conn.prepare_cached(
         "SELECT lamport, origin_id, counter, kind FROM _replicord_ops
          WHERE table_name = ?1 AND pk = ?2 AND kind IN (1, 3)
@@ -1889,28 +1928,69 @@ fn presence_winner(conn: &Connection, meta: &TableMeta, pk: &[SqlValue]) -> Resu
             },
         )
         .optional()?;
-    let Some((lamport, origin, counter, kind)) = row else {
-        return Ok(None);
+    let logged = match row {
+        Some((lamport, origin, counter, kind)) => Some(Winner {
+            stamp: Stamp {
+                lamport: u64::try_from(lamport)
+                    .map_err(|_| Error::CorruptMetadata("negative lamport".into()))?,
+                origin: schema::decode_peer_id(&origin)?,
+                counter: u64::try_from(counter)
+                    .map_err(|_| Error::CorruptMetadata("negative counter".into()))?,
+            },
+            kind: ChangeKind::from_code(kind)
+                .ok_or_else(|| Error::CorruptMetadata(format!("unknown change kind {kind}")))?,
+        }),
+        None => None,
     };
-    Ok(Some(Winner {
-        stamp: Stamp {
-            lamport: u64::try_from(lamport)
-                .map_err(|_| Error::CorruptMetadata("negative lamport".into()))?,
-            origin: schema::decode_peer_id(&origin)?,
-            counter: u64::try_from(counter)
-                .map_err(|_| Error::CorruptMetadata("negative counter".into()))?,
-        },
-        kind: ChangeKind::from_code(kind)
-            .ok_or_else(|| Error::CorruptMetadata(format!("unknown change kind {kind}")))?,
-    }))
+    if !baseline {
+        return Ok(logged);
+    }
+    let base = conn
+        .prepare_cached(
+            "SELECT lamport, origin_id, counter, kind FROM _replicord_baseline_presence
+             WHERE table_name = ?1 AND pk = ?2",
+        )?
+        .query_row(
+            rusqlite::params![meta.name, values::encode_row(pk)?],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?
+        .map(|(lamport, origin, counter, kind)| {
+            Ok::<_, Error>(Winner {
+                stamp: Stamp {
+                    lamport: u64::try_from(lamport)
+                        .map_err(|_| Error::CorruptMetadata("negative baseline lamport".into()))?,
+                    origin: schema::decode_peer_id(&origin)?,
+                    counter: u64::try_from(counter)
+                        .map_err(|_| Error::CorruptMetadata("negative baseline counter".into()))?,
+                },
+                kind: ChangeKind::from_code(kind).ok_or_else(|| {
+                    Error::CorruptMetadata(format!("unknown baseline change kind {kind}"))
+                })?,
+            })
+        })
+        .transpose()?;
+    Ok(match (logged, base) {
+        (Some(logged), Some(base)) if base.stamp > logged.stamp => Some(base),
+        (Some(logged), _) => Some(logged),
+        (None, base) => base,
+    })
 }
 
 /// Latest operation that set one column: a row insert or a column update.
-fn column_winner(
+pub(crate) fn column_winner(
     conn: &Connection,
     meta: &TableMeta,
     pk: &[SqlValue],
     column: &str,
+    baseline: bool,
 ) -> Result<Option<Stamp>> {
     let mut statement = conn.prepare_cached(
         "SELECT lamport, origin_id, counter FROM _replicord_ops
@@ -1929,19 +2009,53 @@ fn column_winner(
             },
         )
         .optional()?;
-    let Some((lamport, origin, counter)) = row else {
-        return Ok(None);
+    let logged = match row {
+        Some((lamport, origin, counter)) => Some(Stamp {
+            lamport: u64::try_from(lamport)
+                .map_err(|_| Error::CorruptMetadata("negative lamport".into()))?,
+            origin: schema::decode_peer_id(&origin)?,
+            counter: u64::try_from(counter)
+                .map_err(|_| Error::CorruptMetadata("negative counter".into()))?,
+        }),
+        None => None,
     };
-    Ok(Some(Stamp {
-        lamport: u64::try_from(lamport)
-            .map_err(|_| Error::CorruptMetadata("negative lamport".into()))?,
-        origin: schema::decode_peer_id(&origin)?,
-        counter: u64::try_from(counter)
-            .map_err(|_| Error::CorruptMetadata("negative counter".into()))?,
-    }))
+    if !baseline {
+        return Ok(logged);
+    }
+    let base = conn
+        .prepare_cached(
+            "SELECT lamport, origin_id, counter FROM _replicord_baseline_column
+             WHERE table_name = ?1 AND pk = ?2 AND column_name = ?3",
+        )?
+        .query_row(
+            rusqlite::params![meta.name, values::encode_row(pk)?, column],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Vec<u8>>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()?
+        .map(|(lamport, origin, counter)| {
+            Ok::<_, Error>(Stamp {
+                lamport: u64::try_from(lamport)
+                    .map_err(|_| Error::CorruptMetadata("negative baseline lamport".into()))?,
+                origin: schema::decode_peer_id(&origin)?,
+                counter: u64::try_from(counter)
+                    .map_err(|_| Error::CorruptMetadata("negative baseline counter".into()))?,
+            })
+        })
+        .transpose()?;
+    Ok(match (logged, base) {
+        (Some(logged), Some(base)) if base > logged => Some(base),
+        (Some(logged), _) => Some(logged),
+        (None, base) => base,
+    })
 }
 
-fn insert_row(conn: &Connection, sql: &str, row: &[SqlValue]) -> Result<()> {
+pub(crate) fn insert_row(conn: &Connection, sql: &str, row: &[SqlValue]) -> Result<()> {
     conn.execute(
         sql,
         rusqlite::params_from_iter(row.iter().map(values::Param)),
@@ -2055,7 +2169,7 @@ fn ensure_counter_fits(counter: u64) -> Result<()> {
     Ok(())
 }
 
-fn counter_to_i64(counter: u64) -> Result<i64> {
+pub(crate) fn counter_to_i64(counter: u64) -> Result<i64> {
     ensure_counter_fits(counter)?;
     Ok(counter as i64)
 }

@@ -102,6 +102,9 @@ dependency) ends the phase without looping, and is reported as `stalled`.
 | `_replicord_tables` | Registered tables: replicated columns, primary key, shape fingerprint. |
 | `_replicord_peers` | Last acknowledged version vector reported by each peer. |
 | `_replicord_gc` | Per-origin highest counter removed by pruning, so a peer behind it gets `HistoryPruned`. |
+| `_replicord_baseline` | Snapshot id, source, base vector, and Lamport for an imported snapshot. |
+| `_replicord_baseline_presence` | Presence stamp for each row imported from a snapshot. |
+| `_replicord_baseline_column` | Per-column winning stamp for each row imported from a snapshot. |
 
 The metadata schema version is checked on open. A database written by a newer
 build is rejected; migrations are forward-only and transactional.

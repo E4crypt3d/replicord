@@ -912,3 +912,43 @@ fn a_reused_operation_id_with_different_payload_is_ignored() {
     assert_eq!(report.applied, 0);
     assert_eq!(bodies(&b), vec![(1, "first".to_owned())]);
 }
+
+#[test]
+fn reserved_and_sqlite_table_names_are_rejected() {
+    let mut replica = new_replica(peer(12));
+    for name in ["_replicord_ops", "sqlite_stat1"] {
+        let error = replica.register_table(name).expect_err("reserved name");
+        assert!(error.to_string().contains("reserved"), "{error}");
+    }
+}
+
+#[test]
+fn a_table_registered_under_another_case_is_rejected() {
+    let mut replica = new_replica(peer(13));
+    replica
+        .connection()
+        .execute_batch("CREATE TABLE Mixed (id INTEGER PRIMARY KEY, body TEXT)")
+        .expect("schema");
+    replica.register_table("Mixed").expect("first");
+    let error = replica.register_table("mixed").expect_err("second case");
+    assert!(error.to_string().contains("different case"), "{error}");
+    assert_eq!(replica.registered_tables().count(), 3);
+}
+
+#[test]
+fn unregistering_with_another_case_removes_the_registration() {
+    let mut replica = new_replica(peer(14));
+    replica
+        .connection()
+        .execute_batch("CREATE TABLE Mixed2 (id INTEGER PRIMARY KEY, body TEXT)")
+        .expect("schema");
+    replica.register_table("Mixed2").expect("register");
+    assert!(replica.unregister_table("mixed2").expect("unregister"));
+    assert!(!replica
+        .registered_tables()
+        .any(|meta| meta.name.eq_ignore_ascii_case("Mixed2")));
+    replica
+        .connection()
+        .execute("INSERT INTO Mixed2 (id, body) VALUES (1, 'x')", [])
+        .expect("write without capture");
+}

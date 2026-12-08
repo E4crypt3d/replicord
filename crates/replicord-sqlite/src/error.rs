@@ -72,6 +72,15 @@ pub enum Error {
     #[error("replica identity {0} already authored history in this database")]
     IdentityInUse(String),
 
+    #[error("snapshot schema fingerprint does not match this replica")]
+    SnapshotSchemaMismatch,
+
+    #[error("snapshot cannot be used: {0}")]
+    SnapshotUnsupported(String),
+
+    #[error("snapshot target is not empty: {0}")]
+    SnapshotTargetNotEmpty(String),
+
     #[error("no resolver registered under the name `{0}`")]
     UnknownResolver(String),
 
