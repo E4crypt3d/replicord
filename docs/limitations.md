@@ -110,9 +110,11 @@ requirements, which are stated in `docs/transports.md`.
   pruning. A replica that has never synchronized is not known, so it cannot
   lower the safe prefix: bootstrap new replicas before pruning, or retain enough
   history for them. `Replica::snapshot` and `import_snapshot` can seed a fresh
-  replica from a logical snapshot; import is refused on a non-empty target or a
-  target with a baseline, and a snapshot clone cannot serve history below its
-  base vector. A manual seed from a consistent copy uses `Replica::rekey` (see
+  replica; `merge_snapshot` can merge LWW rows into a target with local rows.
+  Import refuses a non-empty target, and merge refuses a target with pending
+  operations, a pruning boundary, an existing baseline, or overlapping rows
+  without provenance. A snapshot clone cannot serve history below its base
+  vector. A manual seed from a consistent copy uses `Replica::rekey` (see
   `docs/recovery.md`); it is not part of ordinary sync and the copy must not be
   taken from a live writer.
 - **Transport security is the application's choice.** Plain TCP, Unix-socket,

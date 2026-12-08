@@ -1,11 +1,20 @@
 # Snapshot onboarding (design)
 
-Status: **implemented for fresh targets.** `Replica::snapshot`,
-`Replica::import_snapshot`, and `Snapshot::encode/decode` exist. A snapshot can
-only be imported into a replica with no operations, no peer progress, no
-conflicts, no pruning boundaries, and no rows. Merge into a non-empty replica,
-protocol-level transfer, and deletion of absent rows remain unimplemented.
-This document keeps the safety conditions and the remaining work explicit.
+Status: **implemented for fresh targets and for safe LWW merges.**
+`Replica::snapshot`, `import_snapshot`, `merge_snapshot`, and
+`Snapshot::encode/decode` exist.
+
+- `import_snapshot` requires a target with no operations, peer progress,
+  conflicts, pruning boundaries, baseline, or rows.
+- `merge_snapshot` accepts a target with local rows. It inserts missing rows,
+  updates only LWW columns whose snapshot stamp is greater, honors deleted-row
+  tombstones, and never deletes local rows that are absent from the snapshot.
+  It refuses a target with pending operations, a pruning boundary, an existing
+  baseline, or an overlapping local row with no captured provenance. Report-only
+  tables only receive missing rows; custom columns keep their local value.
+
+Protocol-level transfer remains unimplemented; applications move the encoded
+bytes themselves.
 
 ## Problem
 

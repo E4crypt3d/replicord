@@ -3,8 +3,8 @@
 //! be refused.
 
 use replicord::{
-    Change, Op, OpId, PeerId, Replica, ReplicaConfig, SnapshotLimits, SqlValue, TablePolicy,
-    VersionVector,
+    Change, ConflictPolicy, Op, OpId, PeerId, Replica, ReplicaConfig, SnapshotLimits, SqlValue,
+    TablePolicy, VersionVector,
 };
 use replicord_testing::sync_pair;
 
@@ -1114,4 +1114,191 @@ fn rekey_refuses_an_identity_used_by_snapshot_provenance() {
         .rekey(peer(74))
         .expect_err("snapshot source identity");
     assert!(error.to_string().contains("already authored"), "{error}");
+}
+
+#[test]
+fn merge_adds_snapshot_rows_and_keeps_unrelated_local_rows() {
+    let source = open(80, TablePolicy::lww());
+    insert(&source, 1, "source one");
+    insert(&source, 2, "source two");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+
+    let mut target = open(81, TablePolicy::lww());
+    insert(&target, 100, "local only");
+    let report = target
+        .merge_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect("merge");
+    assert_eq!(report.inserted, 2);
+    assert_eq!(body(&target, 1).as_deref(), Some("source one"));
+    assert_eq!(body(&target, 2).as_deref(), Some("source two"));
+    assert_eq!(body(&target, 100).as_deref(), Some("local only"));
+    assert_eq!(target.local_counter().expect("counter"), 1);
+}
+
+#[test]
+fn merge_prefers_the_newer_local_lww_edit() {
+    let source = open(82, TablePolicy::lww());
+    insert(&source, 1, "source");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+
+    // A higher origin wins the tie at the same Lamport value.
+    let mut target = open(0xff, TablePolicy::lww());
+    insert(&target, 1, "local newer");
+    let report = target
+        .merge_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect("merge");
+    assert_eq!(report.skipped, 1);
+    assert_eq!(body(&target, 1).as_deref(), Some("local newer"));
+}
+
+#[test]
+fn merge_applies_a_newer_snapshot_over_an_older_local_row() {
+    let source = open(83, TablePolicy::lww());
+    insert(&source, 1, "one");
+    source
+        .connection()
+        .execute("UPDATE notes SET body = 'source newer' WHERE id = 1", [])
+        .expect("update");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+
+    let mut target = open(1, TablePolicy::lww());
+    insert(&target, 1, "local older");
+    let report = target
+        .merge_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect("merge");
+    assert!(report.updated >= 1, "{report:?}");
+    assert_eq!(body(&target, 1).as_deref(), Some("source newer"));
+}
+
+#[test]
+fn merge_does_not_apply_an_older_snapshot_row_over_a_newer_local_delete() {
+    let source = open(84, TablePolicy::lww());
+    insert(&source, 1, "source");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+
+    let mut target = open(0xff, TablePolicy::lww());
+    insert(&target, 1, "local");
+    target
+        .connection()
+        .execute("DELETE FROM notes WHERE id = 1", [])
+        .expect("delete");
+    let report = target
+        .merge_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect("merge");
+    assert_eq!(report.skipped, 1);
+    assert_eq!(body(&target, 1), None);
+}
+
+#[test]
+fn merge_keeps_report_only_local_rows() {
+    let source = open(85, TablePolicy::report_only());
+    insert(&source, 1, "source");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+
+    let mut target = open(86, TablePolicy::report_only());
+    insert(&target, 1, "local");
+    let report = target
+        .merge_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect("merge");
+    assert_eq!(report.skipped, 1);
+    assert_eq!(body(&target, 1).as_deref(), Some("local"));
+}
+
+#[test]
+fn merge_refuses_to_overwrite_a_local_row_without_provenance() {
+    let source = open(87, TablePolicy::lww());
+    insert(&source, 1, "source");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+
+    let mut target = Replica::open_in_memory(ReplicaConfig::new(peer(88))).expect("open");
+    target.connection().execute_batch(SCHEMA).expect("schema");
+    target
+        .connection()
+        .execute(
+            "INSERT INTO notes (id, body, done) VALUES (1, 'legacy', 0)",
+            [],
+        )
+        .expect("legacy");
+    target
+        .register_table_with_policy("notes", TablePolicy::lww())
+        .expect("register");
+    let error = target
+        .merge_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect_err("no provenance");
+    assert!(error.to_string().contains("provenance"), "{error}");
+    assert_eq!(body(&target, 1).as_deref(), Some("legacy"));
+}
+
+#[test]
+fn merge_refuses_a_target_with_pending_operations_or_boundaries() {
+    let source = open(89, TablePolicy::lww());
+    insert(&source, 1, "source");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+
+    let mut target = open(90, TablePolicy::lww());
+    target
+        .connection()
+        .execute(
+            "INSERT INTO _replicord_gc(origin_id, pruned_through) VALUES (?1, 1)",
+            [peer(91).as_bytes().as_slice()],
+        )
+        .expect("boundary");
+    let error = target
+        .merge_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect_err("boundary");
+    assert!(
+        error.to_string().contains("pruning") || error.to_string().contains("boundary"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_merged_target_reopens_with_a_valid_baseline() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let target_path = directory.path().join("merged.db");
+    let source = open(92, TablePolicy::lww());
+    insert(&source, 1, "source");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+    {
+        let mut target = Replica::open(&target_path, ReplicaConfig::new(peer(93))).expect("open");
+        target.connection().execute_batch(SCHEMA).expect("schema");
+        target
+            .register_table_with_policy("notes", TablePolicy::lww())
+            .expect("register");
+        insert(&target, 2, "local");
+        target
+            .merge_snapshot(&snapshot, &SnapshotLimits::default())
+            .expect("merge");
+    }
+    let target = Replica::open(&target_path, ReplicaConfig::new(peer(93))).expect("reopen");
+    assert_eq!(body(&target, 1).as_deref(), Some("source"));
+    assert_eq!(body(&target, 2).as_deref(), Some("local"));
+}
+
+#[test]
+fn merge_honors_per_column_policies() {
+    let policy = TablePolicy::report_only().with_column("body", ConflictPolicy::Lww);
+    let mut source = Replica::open_in_memory(ReplicaConfig::new(peer(94))).expect("open");
+    source.connection().execute_batch(SCHEMA).expect("schema");
+    source
+        .register_table_with_policy("notes", policy.clone())
+        .expect("source register");
+    insert(&source, 1, "one");
+    source
+        .connection()
+        .execute("UPDATE notes SET body = 'source newer' WHERE id = 1", [])
+        .expect("update");
+    let snapshot = source.snapshot(&SnapshotLimits::default()).expect("export");
+
+    let mut target = Replica::open_in_memory(ReplicaConfig::new(peer(0xfe))).expect("open");
+    target.connection().execute_batch(SCHEMA).expect("schema");
+    target
+        .register_table_with_policy("notes", policy)
+        .expect("target register");
+    insert(&target, 1, "local");
+    target
+        .merge_snapshot(&snapshot, &SnapshotLimits::default())
+        .expect("merge");
+    assert_eq!(body(&target, 1).as_deref(), Some("source newer"));
+    assert_eq!(target.local_counter().expect("counter"), 1);
 }

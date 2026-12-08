@@ -34,8 +34,12 @@ risks. No entry claims work that has no evidence.
 - Implemented snapshot onboarding for fresh replicas, with per-row and
   per-column provenance, delete tombstones, transactional import, digest checks,
   baseline-aware LWW winners, and 38 tests. Metadata v5.
+- Implemented safe LWW snapshot merge, honoring per-column policies and
+  refusing targets with pending operations, pruning boundaries, baselines, or
+  overlapping rows without provenance.
 - Fixed chained snapshots dropping tombstones, FK ordering during import,
-  capture during import, and rekey collisions with snapshot provenance.
+  capture during import, rekey collisions with snapshot provenance, and merge
+  over report-only/custom columns.
 - Metadata v4: a per-origin pruning boundary makes `HistoryPruned` exact even
   when winner operations survive below the deleted prefix.
 - Added a regression test that a reused operation id with different content is

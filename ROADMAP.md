@@ -15,10 +15,10 @@ complete only when its tests and documentation exist.
      after-commit, and mid-session.
    - Document that true power loss is not simulated.
 3. **History onboarding.**
-   - Fresh-target snapshot import is implemented with row/column provenance and
-     rejection of non-empty targets (`docs/snapshot.md`).
-   - Next: merge into a replica with existing rows, tombstones for absent rows,
-     and an optional protocol message for transfer.
+   - Fresh-target snapshot import and LWW merge are implemented with row,
+     column, and delete provenance (`docs/snapshot.md`).
+   - Next: an optional protocol message for transfer, custom-column merge, and
+     an explicit policy for deleting rows absent from a snapshot.
    - No database-file copy and no fabricated operations in the log.
 4. **Compatibility fixtures.**
    - Freeze wire protocol v1 and metadata v5 fixtures.

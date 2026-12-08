@@ -20,7 +20,7 @@ and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
 | File-backed performance | 16.4k rows/s bulk; 0.16 ms/commit per row | Partial (one machine) |
 | Schema migration | v1→v2→v3→v4→v5 fixture | Proven |
 | Snapshot onboarding (fresh target) | Digest, limits, tombstones, LWW stamps, chained snapshots, rollback | Proven |
-| Snapshot merge into local rows | Refused by design; not implemented | Not proven |
+| Snapshot merge into local rows | LWW columns, tombstones, provenance refusal, report-only keep-local | Proven |
 | MSRV | 1.89 all features | Proven |
 | System SQLite | 3.46.1 full test suite | Proven |
 | Miri (core only) | Nightly 1.102, 19 lib tests | Proven for the pure-Rust core |
@@ -59,9 +59,9 @@ These are ordered by data-safety risk:
    not claim more than tested.
 2. **Disk-full and lock behavior.** Add `PRAGMA max_page_count` and second
    connection tests.
-3. **Snapshot merge onboarding.** Fresh-target snapshot import is implemented
-   and tested; importing over local rows, deleting absent rows, and protocol
-   transfer are not.
+3. **Snapshot transfer and tombstone coverage.** Snapshot import and LWW merge
+   are implemented and tested. Protocol-level transfer, deleting local rows
+   absent from a snapshot, and custom-column merge are not.
 4. **Compatibility fixture.** Freeze protocol v1/metadata v5 and test an old
    transcript against the current build.
 5. **Fuzz and soak.** A dedicated `cargo-fuzz` target and an hours-long soak.

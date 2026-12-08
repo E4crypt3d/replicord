@@ -369,3 +369,19 @@ directly injected; **Gap** = no evidence; **N/A** = out of scope with reason.
 | SNAP-29 | Snapshot clone serves a peer behind its base | Missing history | `HistoryPruned`, no suffix | `a_peer_behind_the_snapshot_base...` | Tested |
 | SNAP-30 | Import merges into a non-empty replica | Not implemented | Refused explicitly | Design in `docs/snapshot.md` | Documented |
 | SNAP-31 | Chained snapshot of a deleted row | Tombstone only in baseline | Tombstone copied to the next snapshot | `chained_snapshots_keep_tombstones` | Tested (fixed) |
+
+## L. Snapshot merge
+
+| ID | Scenario | Expected / invariant | Evidence | Status |
+|---|---|---|---|---|
+| SNAP-32 | Merge into a replica with unrelated local rows | Snapshot rows added; local rows untouched | `merge_adds_snapshot_rows...` | Tested |
+| SNAP-33 | Local LWW row is newer | Local value kept | `merge_prefers_the_newer_local_lww_edit` | Tested |
+| SNAP-34 | Snapshot row is newer | Snapshot value applied | `merge_applies_a_newer_snapshot...` | Tested |
+| SNAP-35 | Local delete is newer than a snapshot row | Row stays deleted | `merge_does_not_apply_an_older...` | Tested |
+| SNAP-36 | Report-only local row | Local value kept | `merge_keeps_report_only_local_rows` | Tested |
+| SNAP-37 | Overlapping row has no provenance | Merge refused | `merge_refuses_to_overwrite...` | Tested |
+| SNAP-38 | Target has a pruning boundary | Merge refused | `merge_refuses_a_target...` | Tested |
+| SNAP-39 | Target has pending operations | Merge refused | same test family | Tested |
+| SNAP-40 | Merged target reopens | Baseline and rows valid | `a_merged_target_reopens...` | Tested |
+| SNAP-41 | Mixed per-column policy | LWW columns merge; report-only/custom keep local | `merge_honors_per_column_policies` | Tested |
+| SNAP-42 | Target has an existing baseline | Merge refused; chained merge unsupported | Documented | Documented |

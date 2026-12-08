@@ -83,6 +83,8 @@ First implementation of the replication engine.
   presence and per-column winning stamps; deleted rows are carried as
   tombstones. LWW decisions compare baseline and logged stamps. Import is
   transactional and refuses non-empty targets.
+- `Replica::merge_snapshot` merges LWW rows into a replica with local rows,
+  never deletes absent local rows, and refuses unsafe targets.
 - Metadata v5 adds baseline tables. Migration from v1–v4 is automatic.
 - Metadata v4 records the per-origin pruning boundary, so `ops_after` rejects a
   peer that needs a deleted prefix even when old LWW winner operations were

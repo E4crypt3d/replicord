@@ -1800,7 +1800,7 @@ fn pk_predicate(meta: &TableMeta, first_param: usize) -> String {
 #[derive(Clone, Debug)]
 pub(crate) struct TableSql {
     pub(crate) insert: String,
-    delete: String,
+    pub(crate) delete: String,
     select_all: String,
     update_lww: std::collections::BTreeMap<String, String>,
     update_report_only: std::collections::BTreeMap<String, String>,
@@ -1856,7 +1856,7 @@ fn build_table_sql(meta: &TableMeta) -> TableSql {
     }
 }
 
-fn read_row(
+pub(crate) fn read_row(
     conn: &Connection,
     sql: &TableSql,
     column_count: usize,
@@ -2079,7 +2079,7 @@ pub(crate) fn insert_row(conn: &Connection, sql: &str, row: &[SqlValue]) -> Resu
     Ok(())
 }
 
-fn update_column(
+pub(crate) fn update_column(
     conn: &Connection,
     sql: &TableSql,
     pk: &[SqlValue],

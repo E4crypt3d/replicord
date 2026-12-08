@@ -9,18 +9,22 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use replicord_core::{PeerId, SqlValue, VersionVector, MAX_COUNTER, MAX_PK_VALUES, MAX_ROW_VALUES};
+use replicord_core::{
+    ChangeKind, PeerId, SqlValue, VersionVector, MAX_COUNTER, MAX_PK_VALUES, MAX_ROW_VALUES,
+};
 use rusqlite::types::Value;
+use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::capture;
 use crate::error::{Error, Result};
 use crate::meta::TableMeta;
+use crate::policy::ConflictPolicy;
 use crate::schema;
 use crate::store::{
     column_winner, counter_to_i64, insert_row, persist_clock, presence_winner, read_clock,
-    CaptureOff, ImmediateTx, Replica, Stamp,
+    read_row, update_column, CaptureOff, ImmediateTx, Replica, Stamp,
 };
 use crate::values;
 
@@ -869,4 +873,388 @@ fn row_size(row: &SnapshotRow) -> usize {
         .saturating_add(row.pk.iter().map(SqlValue::encoded_len).sum::<usize>())
         .saturating_add(row.column_stamps.len().saturating_mul(56))
         .saturating_add(96)
+}
+
+/// Outcome of a merge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotMergeReport {
+    /// Rows inserted because the target had none.
+    pub inserted: usize,
+    /// Rows whose values or presence changed.
+    pub updated: usize,
+    /// Rows skipped because the target had an equal or newer stamp.
+    pub skipped: usize,
+}
+
+impl Replica {
+    /// Merge a snapshot into a replica that may already contain local rows.
+    ///
+    /// Only a table with a resolved (LWW or custom) policy is merged
+    /// column-by-column. A report-only table only receives rows that are absent
+    /// locally; existing local rows are never overwritten or deleted.
+    ///
+    /// The target must have no pending operations, no pruning boundary, and no
+    /// baseline. A target row that overlaps a snapshot row but has no capture
+    /// provenance is refused, because its age cannot be compared safely.
+    /// Rows local to the target but absent from the snapshot are never deleted.
+    pub fn merge_snapshot(
+        &mut self,
+        snapshot: &Snapshot,
+        limits: &SnapshotLimits,
+    ) -> Result<SnapshotMergeReport> {
+        snapshot.validate(limits)?;
+        if snapshot.header.schema_fingerprint != self.fingerprint {
+            return Err(Error::SnapshotSchemaMismatch);
+        }
+        if snapshot.header.source == self.peer_id {
+            return Err(Error::SnapshotUnsupported(
+                "a replica cannot merge its own snapshot".into(),
+            ));
+        }
+        if snapshot.header.base.get(&self.peer_id) > 0 {
+            return Err(Error::SnapshotUnsupported(
+                "the snapshot already contains history for this replica's identity".into(),
+            ));
+        }
+        if self.has_baseline {
+            return Err(Error::SnapshotTargetNotEmpty(
+                "a baseline is already installed; use import_snapshot on a fresh target".into(),
+            ));
+        }
+        let pending: i64 =
+            self.conn
+                .query_row("SELECT count(*) FROM _replicord_pending", [], |row| {
+                    row.get(0)
+                })?;
+        if pending != 0 {
+            return Err(Error::SnapshotTargetNotEmpty(format!(
+                "the target has {pending} pending operations"
+            )));
+        }
+        let boundaries: i64 =
+            self.conn
+                .query_row("SELECT count(*) FROM _replicord_gc", [], |row| row.get(0))?;
+        if boundaries != 0 {
+            return Err(Error::SnapshotTargetNotEmpty(
+                "the target has a pruning boundary; its missing provenance cannot be merged safely"
+                    .into(),
+            ));
+        }
+        if snapshot.tables.len() != self.tables.len() {
+            return Err(Error::SnapshotUnsupported(format!(
+                "snapshot has {} tables but this replica registers {}",
+                snapshot.tables.len(),
+                self.tables.len()
+            )));
+        }
+
+        let tx = ImmediateTx::begin(&self.conn)?;
+        tx.conn.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+        let _capture = CaptureOff::new(Arc::clone(&self.capture));
+        let mut report = SnapshotMergeReport::default();
+        for table in &snapshot.tables {
+            let meta = self.tables.get(&table.name).ok_or_else(|| {
+                Error::SnapshotUnsupported(format!(
+                    "snapshot table `{}` is not registered",
+                    table.name
+                ))
+            })?;
+            if table.columns != meta.columns {
+                return Err(Error::SnapshotUnsupported(format!(
+                    "snapshot table `{}` has different columns",
+                    table.name
+                )));
+            }
+            let expected_stamp_columns = meta
+                .columns
+                .iter()
+                .filter(|column| !meta.pk_columns.contains(column))
+                .cloned()
+                .collect::<Vec<_>>();
+            if table.stamp_columns != expected_stamp_columns {
+                return Err(Error::SnapshotUnsupported(format!(
+                    "snapshot table `{}` has different stamp columns",
+                    table.name
+                )));
+            }
+            let sql = self
+                .sql
+                .get(&table.name)
+                .ok_or_else(|| Error::TableNotRegistered {
+                    table: table.name.clone(),
+                })?;
+            let presence_lww = matches!(meta.policy.default, ConflictPolicy::Lww);
+            let lww_columns = meta
+                .columns
+                .iter()
+                .filter(|column| matches!(meta.policy.for_column(column), ConflictPolicy::Lww))
+                .cloned()
+                .collect::<BTreeSet<_>>();
+
+            for row in &table.rows {
+                if row.values.len() != meta.columns.len() || row.pk.len() != meta.pk_columns.len() {
+                    return Err(Error::CorruptMetadata(format!(
+                        "row shape does not match table `{}`",
+                        table.name
+                    )));
+                }
+                let pk = values::encode_row(&row.pk)?;
+                let current = read_row(tx.conn, sql, meta.columns.len(), &row.pk)?;
+                let presence = presence_winner(tx.conn, meta, &row.pk, true)?;
+                if let Some(winner) = &presence {
+                    if winner.kind == ChangeKind::Delete && winner.stamp >= row.presence.into() {
+                        report.skipped += 1;
+                        continue;
+                    }
+                }
+                match current {
+                    None => {
+                        insert_row(tx.conn, &sql.insert, &row.values)?;
+                        upsert_baseline_presence(
+                            tx.conn,
+                            &table.name,
+                            &pk,
+                            ChangeKind::Insert,
+                            row.presence,
+                        )?;
+                        for (column, stamp) in table.stamp_columns.iter().zip(&row.column_stamps) {
+                            upsert_baseline_column(tx.conn, &table.name, &pk, column, *stamp)?;
+                        }
+                        report.inserted += 1;
+                    }
+                    Some(_) if !presence_lww && lww_columns.is_empty() => {
+                        report.skipped += 1;
+                    }
+                    Some(_) => {
+                        let presence = presence.ok_or_else(|| {
+                            Error::SnapshotUnsupported(format!(
+                                "local row in `{}` has no captured provenance; refusing to merge over it",
+                                table.name
+                            ))
+                        })?;
+                        let mut changed = false;
+                        for (column, stamp) in table.stamp_columns.iter().zip(&row.column_stamps) {
+                            if !lww_columns.contains(column) {
+                                continue;
+                            }
+                            let target_stamp = column_winner(tx.conn, meta, &row.pk, column, true)?;
+                            if target_stamp.is_none_or(|current| *stamp > current.into()) {
+                                let index = meta.column_index(column).ok_or_else(|| {
+                                    Error::CorruptMetadata(format!(
+                                        "table `{}` lost column `{column}`",
+                                        table.name
+                                    ))
+                                })?;
+                                update_column(tx.conn, sql, &row.pk, column, &row.values[index])?;
+                                upsert_baseline_column(tx.conn, &table.name, &pk, column, *stamp)?;
+                                changed = true;
+                            }
+                        }
+                        if presence_lww && Stamp::from(row.presence) > presence.stamp {
+                            upsert_baseline_presence(
+                                tx.conn,
+                                &table.name,
+                                &pk,
+                                ChangeKind::Insert,
+                                row.presence,
+                            )?;
+                            changed = true;
+                        }
+                        if changed {
+                            report.updated += 1;
+                        } else {
+                            report.skipped += 1;
+                        }
+                    }
+                }
+            }
+
+            if presence_lww {
+                for tombstone in &table.tombstones {
+                    if tombstone.pk.len() != meta.pk_columns.len() {
+                        return Err(Error::CorruptMetadata(format!(
+                            "tombstone shape does not match table `{}`",
+                            table.name
+                        )));
+                    }
+                    let pk = values::encode_row(&tombstone.pk)?;
+                    let presence = presence_winner(tx.conn, meta, &tombstone.pk, true)?;
+                    if presence
+                        .as_ref()
+                        .is_some_and(|winner| winner.stamp >= tombstone.presence.into())
+                    {
+                        report.skipped += 1;
+                        continue;
+                    }
+                    let current = read_row(tx.conn, sql, meta.columns.len(), &tombstone.pk)?;
+                    if current.is_some() && presence.is_none() {
+                        return Err(Error::SnapshotUnsupported(format!(
+                            "local row in `{}` has no captured provenance; refusing to delete it",
+                            table.name
+                        )));
+                    }
+                    tx.conn.execute(
+                        &sql.delete,
+                        rusqlite::params_from_iter(tombstone.pk.iter().map(values::Param)),
+                    )?;
+                    upsert_baseline_presence(
+                        tx.conn,
+                        &table.name,
+                        &pk,
+                        ChangeKind::Delete,
+                        tombstone.presence,
+                    )?;
+                    report.updated += 1;
+                }
+            }
+        }
+
+        let mut clock = read_clock(tx.conn)?;
+        clock.merge(&snapshot.header.base);
+        persist_clock(tx.conn, &clock)?;
+        for (origin, counter) in snapshot.header.base.iter() {
+            let logged: i64 = tx.conn.query_row(
+                "SELECT COALESCE(MAX(counter), 0) FROM _replicord_ops WHERE origin_id = ?1",
+                [origin.as_bytes().as_slice()],
+                |row| row.get(0),
+            )?;
+            if (logged as u64) < *counter {
+                tx.conn.execute(
+                    "INSERT INTO _replicord_gc(origin_id, pruned_through) VALUES (?1, ?2)
+                     ON CONFLICT(origin_id) DO UPDATE
+                     SET pruned_through = MAX(pruned_through, excluded.pruned_through)",
+                    rusqlite::params![origin.as_bytes().as_slice(), counter_to_i64(*counter)?],
+                )?;
+            }
+        }
+        let encoded_base = postcard::to_allocvec(&clock)?;
+        tx.conn.execute(
+            "INSERT INTO _replicord_baseline(id, snapshot_id, source, base, lamport)
+             VALUES (0, ?1, ?2, ?3, ?4)",
+            rusqlite::params![
+                snapshot.header.snapshot_id.as_slice(),
+                snapshot.header.source.as_bytes().as_slice(),
+                encoded_base,
+                counter_to_i64(snapshot.header.lamport)?
+            ],
+        )?;
+        tx.conn.execute(
+            "UPDATE _replicord_state SET lamport = MAX(lamport, ?1) WHERE id = 0",
+            [counter_to_i64(snapshot.header.lamport)?],
+        )?;
+        tx.commit()?;
+        self.has_baseline = true;
+        Ok(report)
+    }
+}
+
+impl From<Stamp> for SnapshotStamp {
+    fn from(stamp: Stamp) -> Self {
+        Self::new(stamp)
+    }
+}
+
+impl From<SnapshotStamp> for Stamp {
+    fn from(stamp: SnapshotStamp) -> Self {
+        Self {
+            lamport: stamp.lamport,
+            origin: stamp.origin,
+            counter: stamp.counter,
+        }
+    }
+}
+
+fn upsert_baseline_presence(
+    conn: &rusqlite::Connection,
+    table: &str,
+    pk: &[u8],
+    kind: ChangeKind,
+    stamp: SnapshotStamp,
+) -> Result<()> {
+    let existing: Option<(i64, Vec<u8>, i64)> = conn
+        .query_row(
+            "SELECT lamport, origin_id, counter FROM _replicord_baseline_presence
+             WHERE table_name = ?1 AND pk = ?2",
+            rusqlite::params![table, pk],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    if let Some((lamport, origin, counter)) = existing {
+        let current = Stamp {
+            lamport: u64::try_from(lamport)
+                .map_err(|_| Error::CorruptMetadata("negative baseline lamport".into()))?,
+            origin: schema::decode_peer_id(&origin)?,
+            counter: u64::try_from(counter)
+                .map_err(|_| Error::CorruptMetadata("negative baseline counter".into()))?,
+        };
+        if current >= stamp.into() {
+            return Ok(());
+        }
+    }
+    conn.execute(
+        "INSERT INTO _replicord_baseline_presence
+             (table_name, pk, kind, lamport, origin_id, counter)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(table_name, pk) DO UPDATE SET
+             kind = excluded.kind,
+             lamport = excluded.lamport,
+             origin_id = excluded.origin_id,
+             counter = excluded.counter",
+        rusqlite::params![
+            table,
+            pk,
+            kind.to_code(),
+            counter_to_i64(stamp.lamport)?,
+            stamp.origin.as_bytes().as_slice(),
+            counter_to_i64(stamp.counter)?
+        ],
+    )?;
+    Ok(())
+}
+
+fn upsert_baseline_column(
+    conn: &rusqlite::Connection,
+    table: &str,
+    pk: &[u8],
+    column: &str,
+    stamp: SnapshotStamp,
+) -> Result<()> {
+    let existing: Option<(i64, Vec<u8>, i64)> = conn
+        .query_row(
+            "SELECT lamport, origin_id, counter FROM _replicord_baseline_column
+             WHERE table_name = ?1 AND pk = ?2 AND column_name = ?3",
+            rusqlite::params![table, pk, column],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    if let Some((lamport, origin, counter)) = existing {
+        let current = Stamp {
+            lamport: u64::try_from(lamport)
+                .map_err(|_| Error::CorruptMetadata("negative baseline lamport".into()))?,
+            origin: schema::decode_peer_id(&origin)?,
+            counter: u64::try_from(counter)
+                .map_err(|_| Error::CorruptMetadata("negative baseline counter".into()))?,
+        };
+        if current >= stamp.into() {
+            return Ok(());
+        }
+    }
+    conn.execute(
+        "INSERT INTO _replicord_baseline_column
+             (table_name, pk, column_name, lamport, origin_id, counter)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(table_name, pk, column_name) DO UPDATE SET
+             lamport = excluded.lamport,
+             origin_id = excluded.origin_id,
+             counter = excluded.counter",
+        rusqlite::params![
+            table,
+            pk,
+            column,
+            counter_to_i64(stamp.lamport)?,
+            stamp.origin.as_bytes().as_slice(),
+            counter_to_i64(stamp.counter)?
+        ],
+    )?;
+    Ok(())
 }

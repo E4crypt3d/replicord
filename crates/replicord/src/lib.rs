@@ -31,9 +31,9 @@ pub use replicord_core::{
 pub use replicord_sqlite::{
     reset_replication_metadata, ConflictPolicy, ConflictRecord, Error as SqliteError, PrunePolicy,
     PruneReport, Replica, ReplicaConfig, Resolution, ResolveContext, Resolver,
-    Result as SqliteResult, Snapshot, SnapshotHeader, SnapshotLimits, SnapshotReport, SnapshotRow,
-    SnapshotStamp, SnapshotTable, Synchronous, TableMeta, TablePolicy, DEFAULT_MAX_SNAPSHOT_BYTES,
-    DEFAULT_MAX_SNAPSHOT_ROWS, SNAPSHOT_FORMAT_VERSION,
+    Result as SqliteResult, Snapshot, SnapshotHeader, SnapshotLimits, SnapshotMergeReport,
+    SnapshotReport, SnapshotRow, SnapshotStamp, SnapshotTable, Synchronous, TableMeta, TablePolicy,
+    DEFAULT_MAX_SNAPSHOT_BYTES, DEFAULT_MAX_SNAPSHOT_ROWS, SNAPSHOT_FORMAT_VERSION,
 };
 pub use replicord_transport::{net, FramedStream, MAX_FRAME_BYTES};
 
