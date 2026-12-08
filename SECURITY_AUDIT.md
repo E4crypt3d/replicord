@@ -33,6 +33,8 @@ in `UNSAFE_CODE_AUDIT.md`.
 | S-13 | Dependency advisories | Unknown | `cargo deny check advisories bans licenses sources` passed locally; CI runs it |
 | S-14 | No fuzz target with `cargo-fuzz` | Unknown | Fixed; 60 s run, 1.53M inputs, no crash |
 | S-15 | No evidence that expired certificates are rejected | Low | Fixed; `an_expired_server_certificate_is_rejected` |
+| S-16 | Snapshot bytes are untrusted input | Medium (memory, SQL work, provenance) | Bounded decode, digest check, schema/target checks, row and stamp validation, one transaction; 38 tests |
+| S-17 | A malicious snapshot can claim a large base vector | Medium (trusted-source assumption) | Only a fresh target accepts it; the application must obtain snapshots from a trusted replica. Recorded in `THREAT_MODEL.md`. |
 
 ## Verified controls
 

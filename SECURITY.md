@@ -58,5 +58,5 @@ Out of scope:
   saturating the clock, but the peer can win LWW ties.
 - A custom resolver must be deterministic; this cannot be enforced.
 - There is no at-rest encryption and no certificate revocation list.
-- There is no snapshot onboarding; a peer behind a pruned prefix gets
-  `HistoryPruned`.
+- Snapshot import is for a fresh target. There is no merge into a replica with
+  existing rows. A peer behind a snapshot's base gets `HistoryPruned`.

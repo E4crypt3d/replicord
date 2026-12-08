@@ -95,3 +95,13 @@ At-rest encryption is not implemented.
 
 Evidence for each invariant is listed in `TEST_COVERAGE_REPORT.md` and
 `EDGE_CASE_CATALOG.md`.
+
+## Snapshot trust
+
+A snapshot is an application-supplied object, not a peer message. Its source is
+trusted to describe the state it claims. Replicord validates the format, digest,
+schema fingerprint, limits, primary-key consistency, and that the target is
+empty, but it cannot prove the source did not omit rows or invent a base vector.
+A target that accepts a snapshot adopts the source's base as its own applied
+prefix and cannot serve that history to others. Obtain snapshots only from a
+replica the application trusts, and keep another backup.
