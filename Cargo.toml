@@ -7,7 +7,8 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.89"
 license = "MIT"
-repository = "https://github.com/replicord/replicord"
+repository = "https://github.com/alexander-alex-roy/replicord"
+homepage = "https://github.com/alexander-alex-roy/replicord"
 description = "Embeddable peer-to-peer replication for SQLite"
 
 [workspace.dependencies]

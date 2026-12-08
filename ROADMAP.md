@@ -1,61 +1,56 @@
 # Roadmap
 
-Status: 2026-12-08. Ordered by risk reduction, not by feature count. A phase is
-complete only when its tests and documentation exist.
+Status: **0.1.0 released 2026-12-08.** Ordered by risk reduction, not feature
+count. A milestone is complete only when its tests and documentation exist.
 
-## Now
+## Released in 0.1.0
 
-1. **Close correctness gaps found by the catalog.**
-   - Resolver panic conversion is done; add the regression test to CI.
-   - Disk-full, write-lock, and read-only-connection tests are done with
-     `PRAGMA max_page_count`, a second connection, and `PRAGMA query_only`.
-   - Add a true two-process access test and a read-only mount test.
-2. **Crash and power-loss evidence.**
-   - Process-kill at controlled points (fork/exec harness) for before-commit,
-     after-commit, and mid-session.
-   - Document that true power loss is not simulated.
-3. **History onboarding.**
-   - Fresh-target snapshot import and LWW merge are implemented with row,
-     column, and delete provenance (`docs/snapshot.md`).
-   - Next: an optional protocol message for transfer, custom-column merge, and
-     an explicit policy for deleting rows absent from a snapshot.
-   - No database-file copy and no fabricated operations in the log.
-4. **Compatibility fixtures.**
-   - Freeze wire protocol v1 and metadata v5 fixtures.
-   - Add a `replicord-compat` test binary that runs the current peer against a
-     recorded peer transcript.
-5. **Fuzzing and soak.**
-   - `cargo-fuzz` target for `Message::decode` is in `fuzz/`; add a target for the
-     sync state machine with a mock store.
-   - A 60-second soak exists; extend to eight hours with pruning.
+- Transactional trigger capture, exact version vectors, dependency-gated apply,
+  bounded pending, and durable acknowledgements.
+- Report-only conflicts plus deterministic per-column LWW and custom resolvers.
+- Metadata v5 migration, peer-aware pruning, and recovery/reset paths.
+- Fresh-target snapshot import and safe LWW snapshot merge.
+- TCP, mutual TLS, public-CA TLS, WebSocket/WSS, Unix-socket, and stdio
+  transports.
+- Cloudflare Worker byte relay with current Worker limits documented.
+- Source-level design study and cross-language decisions in `research.md` §14
+  and `plan.md` §12.
 
-## Next
+## 0.1.x — maintenance
 
-6. **Compact causal metadata.**
-   - Replace one dependency row per origin with an encoded version vector per
-     operation, if measurements show the row count dominates.
-   - Requires a metadata migration and a wire-format version decision.
-7. **Snapshot + incremental catch-up benchmarks.**
-   - 100k-operation catch-up, 5-peer mesh, file-backed durability.
-8. **Transport interop.**
-   - A reproducible Cloudflare Worker deployment test.
-   - WireGuard and `cloudflared` scripts in `examples/`.
-9. **Observability.**
-   - Optional tracing hooks behind a feature flag (no runtime dependency in the
-     core).
-   - Metrics for apply latency, batch sizes, pending depth, prune duration.
-10. **Platforms and releases.**
-    - Linux x86_64 CI runner, then macOS/Windows compile checks.
-    - `cargo semver-checks`, published fixtures, crates.io release once the
-      blockers in `PRODUCTION_READINESS.md` close.
+- Fix data-safety or compatibility defects found in the first release.
+- Keep the frozen v1 wire / v5 metadata transcript green.
+- Keep the five crates publishable in dependency order.
+- Publish patch releases only with a changelog entry and the full release gate.
+
+## 1.0 — compatibility and operations
+
+1. **Compatibility fixtures.** Run the 0.1.0 transcript against every later
+   peer and database version; test current-plus-previous negotiation in CI.
+2. **Resumable snapshot transfer.** Chunked frames, receiver temporary storage,
+   checkpoint identity, and typed resume after interruption.
+3. **Operational evidence.** Multi-hour soak with pruning, real disk-full and
+   read-only mounts, Windows/macOS runners, and a reproducible Worker
+   deployment test.
+4. **Independent security review.** Parser, TLS identity binding, snapshot
+   import, and resource bounds.
+5. **Observability.** Optional tracing and metrics behind a feature, without a
+   runtime dependency in the core.
+6. **Causal metadata compaction.** Only if measurements show dependency rows
+   dominate; requires a metadata migration and a wire-version decision.
+
+## Later
+
+- Optional QUIC/Iroh/libp2p transport, behind a feature and a trait
+  implementation; no async runtime in the default build.
+- First-class set/counter policies if a dot-based causal context can be added
+  without weakening the SQL model.
+- At-rest encryption through a vetted integration, never hand-written crypto.
 
 ## Explicitly deferred
 
-- QUIC/Iroh/libp2p transport: changes dependency and runtime shape; not until
-  the replication core is frozen.
-- First-class counter/text/list CRDTs: a second data model would break the
-  schema-agnostic SQL design. Custom resolvers and append-only rows cover the
-  current use cases.
 - Byzantine fault tolerance: peers are authenticated and trusted.
-- At-rest encryption: requires a vetted SQLCipher-style integration, not
-  hand-written crypto.
+- Server-side query/sync rules: Replicord stays peer-to-peer and schema
+  agnostic.
+- Wall-clock ordering: Lamport values and per-origin counters remain the only
+  ordering inputs.

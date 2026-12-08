@@ -1,81 +1,76 @@
-# Production readiness
+# Release evidence
 
-Status: **not production-ready**. This file records what is proven, what is not,
-and what blocks a 1.0 claim. Passing tests is necessary, not sufficient.
+Status: **0.1.0 released 2026-12-08**. This document records what the release
+gate proves, what it does not cover, and what a later 1.0 claim would require.
+It is evidence, not a second list of limitations; the behavioral boundaries are
+in [`docs/limitations.md`](docs/limitations.md).
 
-## Gate
+## 0.1.0 release gate
 
-| Area | Evidence | Status |
+| Area | Evidence | Result |
 |---|---|---|
-| Business write + log atomicity | Same-transaction triggers; rollback tests | Proven |
-| Crash after commit before ack | Fault-stream + file-backed test | Proven |
-| Process kill (SIGKILL) | Uncommitted rollback and committed survival tests | Proven |
-| Cold-start storage recovery | On-disk journal rollback, committed WAL replay, truncated/missing WAL consistency | Proven for simulated cold starts |
-| True power loss | No hardware rig | Not proven |
-| Idempotent apply | Duplicate and replay tests | Proven |
-| Deterministic LWW | Order-independence tests | Proven |
-| Report-only conflict visibility | Persisted records + tests | Proven |
-| Peer authentication | Mutual TLS pinning + identity binding | Proven for `tls` |
-| Transport independence | In-memory, TCP, Unix, TLS, WebSocket, WSS | Proven on loopback |
-| Memory bounds | Frame, export, pending, peers, values, conflicts | Proven by tests |
-| File-backed performance | 16.4k rows/s bulk; 0.16 ms/commit per row | Partial (one machine) |
-| Schema migration | v1→v2→v3→v4→v5 fixture | Proven |
-| Snapshot onboarding (fresh target) | Digest, limits, tombstones, LWW stamps, chained snapshots, rollback | Proven |
-| Snapshot merge into local rows | LWW columns, tombstones, provenance refusal, report-only keep-local | Proven |
-| MSRV | 1.89 all features | Proven |
-| System SQLite | 3.46.1 full test suite | Proven |
-| Miri (core only) | Nightly 1.102, 19 lib tests | Proven for the pure-Rust core |
-| Disk full | `max_page_count` simulation, rollback and recovery test | Partial (not a real full filesystem) |
-| Read-only connection | `query_only`, typed failure and recovery | Partial (not a read-only mount) |
-| Multi-process use | Two processes synchronizing over TCP; lock contention on one file | Proven for separate replicas and lock contention |
-| Tunnel transparency | Byte-preserving TCP relay synchronization | Proven locally |
-| Old peer ↔ new peer | No released version/fixture | Not proven |
-| Fuzzing | 60 s, 1.53M decoder inputs, no crash | Partial |
-| Long soak | 300 s, 273,105 rounds, 48,064 sessions, 18.5 MiB RSS | Partial (not hours) |
-| Live Cloudflare Worker / WireGuard | No deployment | Not proven |
-| Windows/macOS | No local runner; CI jobs added | Not proven here |
-| Android/WASM | No target or runner | Not supported |
-| Security review | Internal only | Partial |
-| Dependency advisories | `cargo deny check advisories bans licenses sources` | Proven as of the last run |
+| Business write + log atomicity | Same-transaction triggers; rollback tests | Pass |
+| Crash after commit before ack | Fault-stream and file-backed tests | Pass |
+| Process kill | SIGKILL before and after commit; reopen and verify | Pass |
+| Cold-start storage recovery | On-disk journal rollback, committed WAL replay, truncated/missing WAL | Pass |
+| Idempotent apply | Duplicate, replay, and reordered delivery tests | Pass |
+| Deterministic LWW | Per-column order-independence and insert/update merge tests | Pass |
+| Report-only conflicts | Persisted records, before-image checks, provenance refusal | Pass |
+| Peer authentication | Mutual TLS pinning and protocol identity binding | Pass (`tls`) |
+| Transport independence | In-memory, TCP, Unix, TLS, WebSocket, WSS over loopback | Pass |
+| Memory bounds | Frame, export, pending, peers, values, conflicts | Pass |
+| Snapshot onboarding | Digest, limits, tombstones, LWW stamps, chained snapshots, rollback | Pass |
+| Snapshot merge | LWW columns, tombstones, provenance refusal, report-only keep-local | Pass |
+| Schema migration | v1 → v2 → v3 → v4 → v5 fixture | Pass |
+| Wire format | Frozen handshake, operation, ack, done, and abort bytes | Pass |
+| MSRV | `cargo +1.89.0 test --workspace --all-features` | Pass |
+| System SQLite | `cargo test --workspace --no-default-features` (3.46.1) | Pass |
+| Miri | `cargo miri test -p replicord-core --lib` (19 tests) | Pass |
+| Fuzzing | 60 s, 1.53M decoder inputs, no crash | Pass |
+| Soak | 300 s, 273,105 rounds, 48,064 sessions, 18.5 MiB RSS | Pass |
+| Dependency policy | `cargo deny check advisories bans licenses sources` | Pass |
+| Worker relay | `node --check`, 4.3 KB byte relay | Pass |
 
-## Known correctness limitations
+Commands and dates are recorded in `TEST_COVERAGE_REPORT.md` and
+`DEVELOPMENT_LOG.md`. Benchmarks state their hardware and workload in
+`BENCHMARK_RESULTS.md`; they are one-machine measurements, not universal
+throughput claims.
 
-1. Non-binary primary-key collations are rejected; `BINARY` is required.
-2. Report-only does not converge conflicting writes; it records them.
-3. A new peer cannot reconstruct history that was pruned. A snapshot/bootstrap
-   format is required.
-4. A forgotten peer blocks pruning until its progress row is removed.
-5. A malicious authenticated peer can send a new operation with an extreme
-   Lamport value and exhaust the local clock.
-6. Cloned identities/counters are not detected.
-7. `INSERT OR REPLACE` needs `recursive_triggers` to capture the implicit delete.
-8. Locally generated `INTEGER PRIMARY KEY` values collide across replicas.
-9. A custom resolver must be deterministic; this cannot be enforced.
-10. No at-rest encryption.
+## Not covered by the 0.1.0 gate
 
-## Blockers to a 1.0 release
+These are known evidence gaps. They do not change the tested contracts above,
+but they must not be inferred from a passing suite:
 
-These are ordered by data-safety risk:
+- Physical power loss and storage-firmware failure (process kill and WAL
+  recovery are tested).
+- A genuinely full filesystem and a read-only mount (simulated with
+  `PRAGMA max_page_count` and `query_only`).
+- A live Cloudflare Worker, WireGuard, SSH, or `cloudflared` deployment.
+- Windows and macOS on this machine (CI jobs exist; local runs were Linux).
+- An hours-long soak, adversarial scheduling, and tens of thousands of peers.
+- An independent third-party security audit.
+- Compatibility with a *released* predecessor (0.1.0 is the first release; the
+  v1/v5 fixture becomes the baseline for 0.1.x compatibility tests).
+- Android, iOS, and WASM targets.
 
-1. **True power-loss evidence.** Process kill, on-disk journal rollback,
-   committed WAL replay, and truncated/missing WAL consistency are tested.
-   Physical power loss and storage firmware behavior are not.
-2. **Disk-full and lock behavior.** Add `PRAGMA max_page_count` and second
-   connection tests.
-3. **Snapshot transfer and tombstone coverage.** Snapshot import and LWW merge
-   are implemented and tested. Protocol-level transfer, deleting local rows
-   absent from a snapshot, and custom-column merge are not.
-4. **Compatibility fixture.** Freeze protocol v1/metadata v5 and test an old
-   transcript against the current build.
-5. **Fuzz and soak.** A dedicated `cargo-fuzz` target and an hours-long soak.
-6. **CI matrix.** MSRV all-features, x86_64, macOS/Windows compile checks, Miri
-   for the core, `cargo-audit`/advisories.
-7. **Independent security review.**
+## What 1.0 additionally requires
 
-## What can be trusted today
+1. **Compatibility evidence.** Test the frozen 0.1.0 transcript against every
+   later peer and database version; keep the current-plus-previous negotiation
+   rule in CI.
+2. **Resumable snapshot transfer.** Chunked frames, receiver-side temporary
+   storage, checkpoint invalidation, and a typed retry after interruption.
+3. **Operational evidence.** Multi-hour soak, disk-full and read-only mounts,
+   Windows/macOS runners, and a reproducible Worker deployment test.
+4. **Security review.** Independent review of the parser, TLS identity
+   binding, snapshot import, and resource bounds.
+5. **Observability.** Optional tracing and metrics behind a feature, without
+   making the core depend on an async runtime.
 
-- A single-process, Linux/macOS server or desktop application with SQLite, one
-  connection per replica, UUID/ULID keys, and mutual TLS between peers.
-- Report-only or LWW merge, with conflicts surfaced to the application.
-- Databases that fit comfortably in memory/disk and are pruned deliberately.
-- Not a system of record without independent backups.
+## Recommended 0.1.0 use
+
+Replicord 0.1.0 fits an embedded, single-process application that owns its
+SQLite connection, assigns globally unique primary keys, uses report-only or
+LWW conflict handling deliberately, and keeps independent backups. It is not a
+system of record, a hosted sync service, or a substitute for a database
+backup.

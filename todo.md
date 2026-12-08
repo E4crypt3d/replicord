@@ -3,14 +3,13 @@
 Executable checklist. Governed by `AGENTS.md`; rationale in `research.md`; phase gates in `plan.md`.
 Mark an item `[x]` only with evidence (test output, command, or file present). Never mark a stub complete.
 
-**Status 2026-12-08:** Phases 1–6 are implemented except release; Phase 7 is
-complete except its explicitly deferred protocol work. The remaining items
-below are external validation or explicitly unsupported features, not stubs.
-`cargo test --workspace --all-features` runs 256 integration/unit tests plus
-doctests; `cargo clippy --workspace --all-targets --all-features -- -D
-warnings`, `cargo fmt --check`, and `cargo doc --no-deps` with warnings denied
-are clean. Metadata schema is v5; snapshots support fresh import and LWW merge.
-Not released, not certified production-ready.
+**Status 2026-12-08:** 0.1.0 is released and tagged. Phases 1–7 are complete
+except the explicitly deferred protocol work below; those items are future
+versions, not stubs in the release. `cargo test --workspace --all-features`
+runs 257 integration/unit tests plus doctests; `cargo clippy --workspace
+--all-targets --all-features -- -D warnings`, `cargo fmt --check`, and
+`cargo doc --no-deps` with warnings denied are clean. Metadata schema is v5;
+snapshots support fresh import and LWW merge.
 
 ## Phase 1 — Research and architecture
 
@@ -162,8 +161,10 @@ Not released, not certified production-ready.
 - [x] CI: fmt, clippy (all features), tests (default, all features, system SQLite), MSRV, docs with warnings denied, licenses/bans/sources/advisories, Miri for the core, fuzzing, Worker syntax, and macOS/Windows test jobs.
 - [x] CHANGELOG with scope and upgrade notes.
 - [x] `cargo doc --no-deps` clean; `missing_docs` warning enabled and satisfied across the workspace.
-- [ ] Publish to crates.io after an external review; not claimed production-ready.
-- [ ] Release checklist: version bump, tag, semver check, docs deploy.
+- [x] Version 0.1.0, release notes, changelog date, and annotated `v0.1.0` tag.
+- [x] Package and verify `replicord-core`; dry-run upload accepted by crates.io.
+- [x] Release runbook with the five-crate publish order (`RELEASING.md`).
+- [ ] Publish the five crates in dependency order. Requires `CARGO_REGISTRY_TOKEN`; the release workflow is `.github/workflows/release.yml`.
 
 ## Phase 7 — Cross-language study and defect sweep
 

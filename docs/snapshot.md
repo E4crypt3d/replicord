@@ -1,4 +1,4 @@
-# Snapshot onboarding (design)
+# Snapshot onboarding
 
 Status: **implemented for fresh targets and for safe LWW merges.**
 `Replica::snapshot`, `import_snapshot`, `merge_snapshot`, and
@@ -13,8 +13,8 @@ Status: **implemented for fresh targets and for safe LWW merges.**
   baseline, or an overlapping local row with no captured provenance. Report-only
   tables only receive missing rows; custom columns keep their local value.
 
-Protocol-level transfer remains unimplemented; applications move the encoded
-bytes themselves.
+In 0.1.0 the application moves the encoded snapshot bytes. A wire-protocol
+message for transfer is planned for 0.2.
 
 ## Problem
 
@@ -107,7 +107,7 @@ A snapshot may be applied only if all of these hold:
    contains the receiver's identity is refused, but row-level stamps are not
    verified against a log.
 
-## Proposed representation
+## Wire representation (planned)
 
 Header:
 
@@ -181,7 +181,7 @@ clears them first.
 - **Snapshot that deletes absent rows.** A concurrent local insert would be
   silently lost.
 
-## Tests required before implementation is called done
+## Tests for wire transfer (planned)
 
 1. Snapshot into an empty replica converges with the source.
 2. Snapshot into a replica with a conflicting local row: report-only keeps the

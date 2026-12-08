@@ -3,9 +3,13 @@
 All notable changes are recorded here. The format follows Keep a Changelog and
 the crate follows semantic versioning once 1.0 is reached.
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-08
 
-First implementation of the replication engine.
+First public release. Replicord 0.1.0 provides transactional change capture,
+exact version-vector replication, report-only and opt-in last-writer-wins
+conflict handling, logical snapshot onboarding, and TCP, mutual-TLS,
+WebSocket, Unix-socket, and stdio transports. Wire protocol v1 and metadata
+schema v5 are frozen for this release.
 
 ### Fixed
 

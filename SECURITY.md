@@ -1,8 +1,8 @@
 # Security policy
 
-Replicord is pre-1.0 and has not had an independent security audit. Do not
-describe it as audited or production-ready. The current assessment, findings,
-and residual risks are in `SECURITY_AUDIT.md` and `THREAT_MODEL.md`.
+Replicord 0.1.0 is the first public release. It has not had an independent
+security audit; the internal assessment, findings, and residual risks are in
+`SECURITY_AUDIT.md` and `THREAT_MODEL.md`.
 
 ## Reporting a vulnerability
 
@@ -24,8 +24,10 @@ prioritized.
 
 ## Supported versions
 
-Only the current `master` is supported while the crate is pre-1.0. Once a 1.0
-release exists, this section will name the supported minor versions.
+The latest `0.1.x` patch release is supported. Security fixes are made on the
+current release branch and published with a changelog entry. Compatibility
+with older 0.1.x releases follows the current-plus-previous rule for wire and
+metadata versions.
 
 ## Scope
 
@@ -58,5 +60,7 @@ Out of scope:
   saturating the clock, but the peer can win LWW ties.
 - A custom resolver must be deterministic; this cannot be enforced.
 - There is no at-rest encryption and no certificate revocation list.
-- Snapshot import is for a fresh target. There is no merge into a replica with
-  existing rows. A peer behind a snapshot's base gets `HistoryPruned`.
+- Snapshots are trusted input. Import targets a fresh replica; merge accepts
+  LWW rows but refuses an overlapping row without provenance. The digest is an
+  integrity check, not a signature. A peer behind a snapshot's base gets
+  `HistoryPruned`.

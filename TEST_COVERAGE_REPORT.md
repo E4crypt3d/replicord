@@ -5,7 +5,7 @@ coverage tool (`cargo-llvm-cov`, tarpaulin) was available in this environment.
 
 ## Summary
 
-- 256 `#[test]` functions across the workspace test binaries and unit-test modules.
+- 257 `#[test]` functions across the workspace test binaries and unit-test modules.
 - 2 property tests with randomized seeds and delivery orders.
 - 3 proptest fuzz properties over arbitrary frame bytes and envelopes.
 - End-to-end tests over in-memory channels, loopback TCP, Unix sockets, mutual
@@ -35,7 +35,7 @@ cargo deny check advisories bans licenses sources # pass
 | Sync state machine | `replicord-core/src/sync.rs`, `tests/protocol_errors.rs` | Handshake, abort, identity, stall, batch bound, zero budget, progress cap |
 | Capture | `tests/phase2.rs`, `tests/edge_cases.rs`, `tests/capture_edges.rs` | Insert/update/delete, multi-row, PK moves, no-op writes, REPLACE, invalid UTF-8, quoted identifiers, trigger reinstatement |
 | Apply and idempotency | `tests/phase2.rs`, `tests/edge_cases.rs`, `tests/convergence.rs` | Duplicates, holes, batching, rollback, conflicts, forged identity, unknown table |
-| Conflict policies | `tests/convergence.rs`, `tests/e2e.rs`, `tests/property.rs` | Report-only, LWW, custom resolvers, order independence, panicking resolver |
+| Conflict policies | `tests/convergence.rs`, `tests/e2e.rs`, `tests/property.rs`, `tests/defects.rs` | Report-only, LWW, custom resolvers, order independence, panicking resolver, provenance refusal, insert/update merge, before-image checks |
 | Durability and recovery | `tests/maintenance.rs`, `tests/edge_cases.rs` | Crash after commit before ack, clock/log regression, reset, pruning, restart |
 | Bounds | `tests/bounds.rs` | Frame/export/pending/peer/conflict limits, large values, batch limit |
 | Process death and cold start | `tests/crash.rs` | SIGKILL, rollback journal recovery, committed WAL replay, truncated and missing WAL consistency |
@@ -71,8 +71,10 @@ become a named regression test. No such failure is currently open.
   processes of the same replica and lock contention are tested; a read-only
   mount is not.
 - A live Cloudflare Worker, WireGuard, SSH, or `cloudflared` tunnel.
-- Windows, macOS, x86_64, Android, or WASM.
-- Old-peer ↔ new-peer wire compatibility (no released previous version).
+- Windows and macOS on this machine; CI jobs exist but were not run locally.
+- Android, iOS, or WASM.
+- Old-peer ↔ new-peer compatibility before 0.1.0; the 0.1.0 transcript is the
+  baseline for future compatibility tests.
 - Line/branch coverage percentages.
 - Long-running soak (hours/days), continuous sync under memory pressure, and
   tens of thousands of peers.
