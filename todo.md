@@ -4,14 +4,16 @@ Executable checklist. Governed by `AGENTS.md`; rationale in `research.md`; phase
 Mark an item `[x]` only with evidence (test output, command, or file present). Never mark a stub complete.
 
 **Status 2026-12-08:** Phases 1–6 are implemented except release. The remaining
-items below are planned improvements, external blockers and process checks, not
-stubs. `cargo test --workspace --all-features` runs 173 integration/unit tests
+items below are external validation or explicitly unsupported features, not
+stubs. `cargo test --workspace --all-features` runs 245 integration/unit tests
 plus doctests; `cargo clippy --workspace --all-targets --all-features -- -D
-warnings` and `cargo doc --no-deps` are clean. Not released.
+warnings`, `cargo fmt --check`, and `cargo doc --no-deps` with warnings denied
+are clean. Metadata schema is v5; snapshots support fresh import and LWW merge.
+Not released, not certified production-ready.
 
 ## Phase 1 — Research and architecture
 
-- [x] Verify latest Rust stable (1.100.1 observed 2026-12-07) and local toolchain (1.99.1).
+- [x] Verify Rust stable and local toolchain (1.99.1 observed; MSRV 1.89 verified).
 - [x] Verify SQLite release history (3.55.0 observed 2026-12-07) and bundled version in `libsqlite3-sys 0.40.0` (3.54.1).
 - [x] Verify crate versions, licenses, MSRVs via crates.io API (rusqlite, loro, automerge, iroh, libp2p, quinn, rustls, tokio, postcard, serde, zstd, proptest, criterion, crypto crates).
 - [x] Study CR-SQLite README, constraints, clock/changes model; record borrow/reject decisions.
@@ -81,7 +83,7 @@ warnings` and `cargo doc --no-deps` are clean. Not released.
 - [x] Presence LWW for insert/delete; delete beats concurrent update; reinsert after delete works.
 - [x] ReportOnly remains the default; conflicts persisted with reasons.
 - [x] Policy is part of the schema fingerprint; mismatched peers refuse to sync.
-- [x] Metadata v1 -> v2 -> v3 -> v4 migration tested from a real old-schema fixture, including the stored Lamport counter.
+- [x] Metadata v1 -> v2 -> v3 -> v4 -> v5 migration tested from a real old-schema fixture, including Lamport and pruning-boundary tables.
 - [x] Property tests: shuffled LWW delivery is order-independent; report-only convergence for disjoint writers.
 - [x] Tests: same-column tie, different columns, concurrent inserts, delete vs update, reinsert, custom resolver, policy mismatch.
 - [x] fmt/clippy/tests green.
@@ -117,7 +119,7 @@ warnings` and `cargo doc --no-deps` are clean. Not released.
 - [x] Test: history pruning keeps winners, preserves user data, and later syncs still work.
 - [x] Peer progress recorded from acknowledgements only (regression fixed and tested).
 - [x] Corrupted metadata (truncated log, clock ahead) yields typed errors, never silent repair.
-- [x] Metadata v1 -> v4 migration from a real old-schema fixture, including the stored Lamport column and the pruning-boundary table.
+- [x] Metadata v1 -> v5 migration from a real old-schema fixture, including the stored Lamport column, pruning-boundary table, and snapshot baseline tables.
 - [x] Bounded pending (count and bytes), origins, remembered peers, dependencies, values, rows, frames, and batches.
 - [x] Paged conflict reads so a large conflict table is not loaded in one call.
 - [x] Export stops at the frame byte budget, so large values cross in several batches instead of materializing one oversized in-memory batch.
@@ -126,10 +128,21 @@ warnings` and `cargo doc --no-deps` are clean. Not released.
 - [x] System SQLite (`--no-default-features`) runs the full test suite on 3.46.1; runtime guard requires SQLite >= 3.45.0.
 - [x] Measured harness with hardware, command, ranges, and medians in `docs/performance.md` and `BENCHMARK_RESULTS.md`.
 - [x] `cargo deny` configuration and license CI job.
-- [ ] Old-peer <-> new-peer synchronization fixture. Requires a published previous protocol version; none exists yet.
+- [ ] Old-peer <-> new-peer synchronization fixture against a published previous protocol. No released previous build exists; an older protocol version is rejected cleanly and frozen wire fixtures cover the current format.
 - [x] Rust 1.89.0 (declared MSRV) passes `cargo +1.89.0 test --workspace --all-features`. System-SQLite `--no-default-features` runs the full suite on 3.46.1 (>= 3.45 guard). The local stable is 1.99.1; other stable releases were not installed.
-- [ ] True power-loss testing (the crash test simulates process failure, not storage loss).
-- [x] Snapshot onboarding design with safety conditions and required tests (`docs/snapshot.md`); implementation not started.
+- [ ] Physical power-loss testing (process kill, cold-start journal rollback, committed WAL replay, and truncated/missing WAL consistency are tested; storage firmware is not).
+- [x] Snapshot onboarding design with safety conditions and required tests (`docs/snapshot.md`).
+- [x] Snapshot export/import for fresh targets, with per-row, per-column, and delete tombstones; digest, limits, target-emptiness, schema, primary-key, and baseline validation.
+- [x] Snapshot LWW merge into a target with local rows; report-only/custom columns keep local values; refuses pending, pruning boundaries, baselines, and provenance-less overlaps.
+- [x] Snapshot metadata v5 baseline tables; migration from v1–v4; reset clears baseline state.
+- [x] Reject non-binary primary-key collations, reserved/temporary tables, and case-variant duplicate registrations.
+- [x] `rekey` refuses identities already used by operations, clock, or snapshot provenance.
+- [x] Cold-start crash tests: on-disk rollback journal, committed WAL replay, uncommitted WAL rollback, truncated/missing WAL consistency.
+- [x] Byte-preserving TCP relay test for Worker/WireGuard/socat-shaped tunnels.
+- [x] Two-process TCP synchronization between independent file replicas.
+- [x] `node --check` for the Cloudflare Worker example and a CI job for it.
+- [x] Public user-journey tests for quick start, offline conflict review, custom resolvers, unregister/recreate, invalid calls, and identity mismatch.
+- [x] Snapshot merge and per-column policy tests.
 - [x] 300-second three-peer file-backed soak with exact convergence (273k rounds, 18.5 MiB RSS).
 - [x] Process-kill (SIGKILL) tests before and after commit; two-process write-lock test.
 - [x] Disk-full (page limit), read-only connection, and expired-certificate tests.
@@ -144,12 +157,20 @@ warnings` and `cargo doc --no-deps` are clean. Not released.
 
 - [x] README with status, guarantees, quick start, and limits.
 - [x] `docs/architecture.md`, `protocol.md`, `conflicts.md`, `security.md`, `transports.md`, `recovery.md`, `limitations.md`, `performance.md`.
-- [x] Runnable examples: two peers, offline reconnection, custom conflict resolution, TCP, WebSocket, query plans, and performance.
-- [x] CI: fmt, clippy (all features), tests (default, all features, system SQLite), MSRV, docs with warnings denied, licenses/bans/sources/advisories, Miri for the core, fuzzing, and macOS/Windows test jobs.
+- [x] Runnable examples: two peers, offline reconnection, custom conflict resolution, TCP, WebSocket, query plans, performance, file-backed durability, soak, and snapshot onboarding.
+- [x] CI: fmt, clippy (all features), tests (default, all features, system SQLite), MSRV, docs with warnings denied, licenses/bans/sources/advisories, Miri for the core, fuzzing, Worker syntax, and macOS/Windows test jobs.
 - [x] CHANGELOG with scope and upgrade notes.
 - [x] `cargo doc --no-deps` clean; `missing_docs` warning enabled and satisfied across the workspace.
 - [ ] Publish to crates.io after an external review; not claimed production-ready.
 - [ ] Release checklist: version bump, tag, semver check, docs deploy.
+
+## Explicitly unsupported, not stubs
+
+- QUIC/Iroh/libp2p, at-rest encryption, and certificate revocation lists.
+- Snapshot-over-the-wire protocol transfer, custom-column merge, and deleting local rows absent from a snapshot.
+- Multi-process applications sharing one database file as different replicas.
+- Physical power loss and storage-firmware fault injection.
+- An independent third-party security audit.
 
 ## Standing checklist (every task)
 
