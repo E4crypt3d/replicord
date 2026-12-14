@@ -16,14 +16,14 @@ runs, medians). Your hardware and workload will vary — see
 
 | Operation | Before | After | Change |
 |---|---|---|---|
-| Applying inserted rows (report-only) | ~24,000/s | ~79,000/s | about 3.3× faster |
+| Applying inserted rows (report-only) | ~24,000/s | ~81,000/s | about 3.3× faster |
 | Applying inserted rows (last-writer-wins) | ~16,000/s | ~33,000/s | about 2.1× faster |
 | Applying updates on a 20,000-row history (report-only) | ~300/s | ~29,000/s | about 95× faster |
 | Receiving a batch while 20,000 operations wait for a missing dependency | ~31 ms per 512 operations | ~8 ms per batch | about 4× less wasted work |
 | Recording your own writes | ~22,000/s | ~21,000/s | roughly unchanged |
 | Sending operations to a peer | ~557,000/s | ~566,000/s | roughly unchanged |
 | Allocations when recording writes | 15 per row, 722 bytes/row | 11 per row, 521 bytes/row | about 27% fewer |
-| Allocations when applying rows | 17 per row | 15 per row | fewer allocations, similar total bytes |
+| Allocations when applying rows | 17 per row, 1,170 bytes/row | 9 per row, 691 bytes/row | fewer allocations and bytes |
 
 What changed, in plain terms:
 
@@ -50,6 +50,9 @@ What changed, in plain terms:
 - Recording and applying rows now encode rows without first deep-copying
   them, which cuts allocations per row (table above) with byte-identical
   stored encoding.
+- Recording an operation's dependency rows no longer copies data per
+  dependency. The biggest effect shows when many peers are involved:
+  applying operations with around 20 dependencies is about 29% faster.
 
 No wire-protocol or storage-format changes: existing databases open
 unchanged (the winner index is created on first open if missing), and peers

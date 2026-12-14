@@ -72,6 +72,26 @@ Counts were exact in every round (capture down from 150,000 at 722 B/op;
 apply down from 190,099 at 1,386 B/op; export unchanged). Peak heap was
 still not measured in this update.
 
+## Borrowed deps insert update (2026-12-14, V1, local x86_64)
+
+Same `alloc_profile` workload (10,000 rows), interleaved `a6fc495` and V1
+builds, three rounds per side, on the local machine described in
+`BENCHMARK_RESULTS.md`. The dependency-row insert now uses borrowed
+parameters instead of building owned `Vec<Value>` parameters (no
+per-dependency `to_vec` clones), with the SQL cached per arity. Counts were
+exact in every round:
+
+| Path | V1 allocations | V1 B/op | Allocations/op |
+|---|---:|---:|---:|
+| Capture | 110,000 | 521 | 11.0 (unchanged) |
+| Export | 91,719 | 2,127 | 9.2 (unchanged) |
+| Apply | 90,168 | 691 | 9.0 |
+
+Apply fell by 6.0 allocations/op against S3 (15.0/op, 1,185 B/op), from
+150,158 allocations at 1,186 B/op in the `a6fc495` side of this round;
+capture and export allocations were unchanged. Peak heap was still not
+measured in this update.
+
 Interpretation, with uncertainty stated:
 
 - Capture is about 15 allocations per row. A row insert plus operation log,

@@ -745,3 +745,78 @@ fn report_only_updates_and_deletes_converge_across_multiple_batches() {
     assert!(a.conflicts().expect("conflicts").is_empty());
     assert!(b.conflicts().expect("conflicts").is_empty());
 }
+
+#[test]
+fn many_origin_deps_survive_apply_and_export() {
+    const SEED_ORIGINS: usize = 6;
+    let hub = replica(peer(1), TablePolicy::report_only());
+    let target = replica(peer(2), TablePolicy::report_only());
+
+    let mut seed_ops = Vec::new();
+    let mut seed_frontier = VersionVector::new();
+    for index in 0..SEED_ORIGINS {
+        let origin = peer((20 + index) as u8);
+        let id = -(index as i64) - 1;
+        seed_frontier.set(origin, 1);
+        seed_ops.push(Op {
+            id: OpId::new(origin, 1),
+            deps: VersionVector::new(),
+            lamport: 1,
+            table: "notes".into(),
+            pk: vec![SqlValue::Integer(id)],
+            change: Change::Insert {
+                row: vec![
+                    SqlValue::Integer(id),
+                    SqlValue::Text(format!("seed{index}")),
+                    SqlValue::Null,
+                ],
+            },
+        });
+    }
+    hub.apply_ops(&seed_ops).expect("hub applies seeds");
+
+    for id in 1..=8 {
+        insert_note(&hub, id, &format!("hub row {id}"));
+    }
+    let hub_ops = hub
+        .ops_after(&seed_frontier, 10_000, usize::MAX)
+        .expect("hub ops");
+    assert_eq!(hub_ops.len(), 8);
+    assert!(
+        hub_ops.iter().all(|op| op.deps.len() >= SEED_ORIGINS),
+        "hub ops must carry dependencies on every seed origin"
+    );
+
+    let mut all_ops = seed_ops;
+    all_ops.extend(hub_ops.iter().cloned());
+    target.apply_ops(&all_ops).expect("target applies");
+
+    let exported = target
+        .ops_after(&VersionVector::new(), 10_000, usize::MAX)
+        .expect("target ops");
+    assert_eq!(exported.len(), all_ops.len());
+    for original in &all_ops {
+        let round_tripped = exported
+            .iter()
+            .find(|op| op.id == original.id)
+            .expect("op present after round trip");
+        assert_eq!(
+            round_tripped.deps, original.deps,
+            "deps for {:?}",
+            original.id
+        );
+    }
+
+    assert_eq!(
+        target.summary().expect("summary"),
+        hub.summary().expect("summary")
+    );
+    for index in 0..SEED_ORIGINS {
+        let id = -(index as i64) - 1;
+        assert_eq!(body(&target, id), Some(format!("seed{index}")));
+    }
+    for id in 1..=8 {
+        assert_eq!(body(&target, id), body(&hub, id));
+    }
+    assert!(target.conflicts().expect("conflicts").is_empty());
+}

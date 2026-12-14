@@ -182,6 +182,40 @@ Tests on this build: 250 workspace tests passed (including 5
 gate verification, `fmt` and `clippy` clean. Perf insert paths were
 unchanged (interleaved against S3 within ~1–3%).
 
+### V1 update: borrowed deps insert (2026-12-14)
+
+Independent interleaved `a6fc495`-vs-V1 comparison on this machine,
+2026-12-14, same documented environment as above: the two binaries were
+interleaved, three rounds per side; medians are reported. The change makes
+the dependency-row insert use borrowed parameters instead of building owned
+`Vec<Value>` parameters (no per-dependency `to_vec` clones) in a multi-row
+insert, with the SQL cached per arity (at most 64 retained statements, a
+bound of about 56 KiB). The generated SQL is byte-identical to before.
+
+| Path | `a6fc495` median (this round) | V1 median | Change |
+|---|---:|---:|---:|
+| Captured insert | 20,706 rows/s | 20,691 rows/s | -0.07% |
+| Incremental export | 525,103 ops/s | 562,281 ops/s | +7.08% (session variance) |
+| Apply inserts, report-only | 75,838 ops/s | 81,448 ops/s | +7.40% |
+| Apply, LWW | 33,001 ops/s | 33,502 ops/s | +1.52% |
+| Apply with ~20 dependencies (dedicated harness, deps median 20) | 28,429 ops/s | 36,659 ops/s | +28.95% |
+
+The secondary `captured_with_20_origins` line showed a -6.29% median in this
+round on a capture path this change cannot affect; that 2k sub-benchmark is
+known to be high-variance and round 3 was an outlier, so no capture effect
+is claimed from it.
+
+Allocations, 10,000 rows, exact in every round:
+
+| Path | `a6fc495` allocations | V1 allocations | `a6fc495` B/op | V1 B/op | Change |
+|---|---:|---:|---:|---:|---|
+| Capture | 110,000 | 110,000 | 521 | 521 | unchanged |
+| Export | 91,719 | 91,719 | 2,127 | 2,127 | unchanged |
+| Apply | 150,158 | 90,168 | 1,186 | 691 | -6.0 allocations/op (-40% allocations) |
+
+Tests on the V1 build: 251 workspace tests passed, 270 passed with all
+features, `fmt` and `clippy` clean.
+
 ## Environment (2026-12-08, historical)
 
 | Item | Value |

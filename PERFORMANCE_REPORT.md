@@ -5,9 +5,9 @@ Status: 2026-12-14. Detailed numbers, environment, and commands are in
 
 ## Current picture
 
-Local x86_64 machine (i5-1235U), 2026-12-14, S2 throughput medians from an
-independent interleaved S1-vs-S2 round over three rounds per side
-(implemented and verified 2026-12-14); allocation rows below are S3
+Local x86_64 machine (i5-1235U), 2026-12-14. Throughput medians below are
+from the latest interleaved round (V1 vs `a6fc495`, three rounds per side,
+implemented and verified 2026-12-14); allocation rows are S3/V1
 (2026-12-14). The machine was not quiet (load average 1.2–2.6,
 powersave governor), so treat these as local medians, not quiet-machine
 figures. They are not comparable with the 2026-12-08 Arm numbers in
@@ -15,13 +15,13 @@ figures. They are not comparable with the 2026-12-08 Arm numbers in
 
 | Path | Observed | Notes |
 |---|---|---|
-| Captured insert | 20,892 rows/s | S1 median in this round 22,284 rows/s (-6.25%); harness includes per-row `execute` |
-| Incremental export | 565,705 ops/s | S1 median in this round 552,566 ops/s (+2.38%); covering index on `(origin, counter)` |
-| Apply, report-only | 78,542 ops/s | S1 median in this round 92,691 ops/s (-15.26%); still 3.2x the baseline median of 24,372 ops/s |
-| Apply, LWW | 33,475 ops/s | S1 median in this round 33,618 ops/s (-0.43%); adds a winner-index lookup |
+| Captured insert | 20,691 rows/s | `a6fc495` median in this round 20,706 rows/s (-0.07%); harness includes per-row `execute` |
+| Incremental export | 562,281 ops/s | `a6fc495` median in this round 525,103 ops/s (+7.08%, session variance); covering index on `(origin, counter)` |
+| Apply, report-only | 81,448 ops/s | Latest interleaved median ('V1 vs `a6fc495`' round): `a6fc495` median in this round 75,838 ops/s (+7.40%), up from 78,542 ops/s in the earlier S1-vs-S2 round; still over 3x the baseline median of 24,372 ops/s |
+| Apply, LWW | 33,502 ops/s | `a6fc495` median in this round 33,001 ops/s (+1.52%); adds a winner-index lookup |
 | Allocations, capture | 11.0/op, 521 B/op | S3 (2026-12-14): was 15.0/op, 722 B/op before the `encode_row` clone removal; exact every round |
 | Allocations, export | 9.2/op, 2,127 B/op | Unchanged, exact every round |
-| Allocations, apply | 15.0/op, 1,185 B/op | S3 (2026-12-14): was 19.0/op, 1,386 B/op before the `encode_row` clone removal; the earlier +2/op `prepare_cached` cache-key increase remains included |
+| Allocations, apply | 9.0/op, 691 B/op | V1 (2026-12-14): was 15.0/op, 1,185 B/op before the borrowed deps insert (itself down from 19.0/op, 1,386 B/op at S2); exact every round |
 
 Do not compare these to another machine. Full environment, commands, and
 harness caveats are in `BENCHMARK_RESULTS.md`.
@@ -39,8 +39,14 @@ harness caveats are in `BENCHMARK_RESULTS.md`.
    33,673 ops/s in the S1 interleaved local runs (2026-12-14). The
    always-created report-only winner index (implemented and verified
    2026-12-14) then reduced report-only insert apply to 78,542 ops/s in the
-   S1-vs-S2 round. The remaining apply work is log and dependency inserts and
-   row encoding, plus the winner-index lookup on report-only and LWW paths.
+   S1-vs-S2 round. In the latest interleaved round (V1 vs `a6fc495`,
+   2026-12-14) report-only apply measured 81,448 ops/s against a 75,838 ops/s
+   `a6fc495` median in the same round (+7.40%). The dependency insert no
+   longer builds owned parameters per dependency: it uses borrowed
+   parameters in a multi-row insert, with the SQL cached per arity. The
+   remaining apply work is the operation-log insert itself, dependency
+   inserts, and row encoding, plus the winner-index lookup on report-only
+   and LWW paths.
 4. **Pending drain is relevance-gated** (2026-12-14). A per-instance fixpoint
    claim (clock, blocker origins, pending count, SQLite `data_version`)
    skips the drain — no full decode of the parked backlog — when no blocker

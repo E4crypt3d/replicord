@@ -8,7 +8,7 @@ use replicord_core::{
     ApplyReport, Change, ChangeKind, Op, OpId, PeerId, ReplicaStore, Result as CoreResult,
     SqlValue, VersionVector,
 };
-use rusqlite::types::Value;
+use rusqlite::types::{ToSqlOutput, Value, ValueRef};
 use rusqlite::{Connection, ErrorCode, OptionalExtension};
 
 use crate::capture;
@@ -90,6 +90,7 @@ pub struct Replica {
     max_pending_bytes: usize,
     max_known_peers: usize,
     pub(crate) sql: std::collections::BTreeMap<String, TableSql>,
+    deps_sql_cache: DepsSqlCache,
     statement_cache_capacity: usize,
     resolvers: ResolverRegistry,
     pending_drain: Mutex<Option<PendingDrainState>>,
@@ -187,6 +188,7 @@ impl Replica {
             max_pending_bytes: config.max_pending_bytes,
             max_known_peers: config.max_known_peers,
             sql,
+            deps_sql_cache: Mutex::new(std::collections::BTreeMap::new()),
             statement_cache_capacity,
             resolvers: ResolverRegistry::new(),
             pending_drain: Mutex::new(None),
@@ -1160,7 +1162,7 @@ impl Replica {
         validate_for_table(op, meta)?;
 
         let outcome = self.write_change(conn, op, meta)?;
-        log_op(conn, op, outcome.status())?;
+        log_op(conn, &self.deps_sql_cache, op, outcome.status())?;
         if let Outcome::Conflict(reason) = &outcome {
             record_conflict(conn, op, meta, reason)?;
             report.conflicts += 1;
@@ -1974,7 +1976,51 @@ fn load_pending(conn: &Connection) -> Result<Vec<(Op, usize)>> {
         .collect()
 }
 
-fn log_op(conn: &Connection, op: &Op, status: i64) -> Result<()> {
+/// Dependency-count-arity to multi-row deps insert SQL, built once per arity.
+type DepsSqlCache = Mutex<std::collections::BTreeMap<usize, Arc<str>>>;
+
+/// Arities above this bound build their deps insert SQL per operation instead
+/// of retaining it, so peer-controlled dependency counts cannot grow this
+/// cache without bound.
+const MAX_CACHED_DEPS_ARITY: usize = 64;
+
+fn deps_insert_sql_for(len: usize) -> String {
+    use std::fmt::Write as _;
+    let mut sql = String::from(
+        "INSERT OR IGNORE INTO _replicord_op_deps(origin_id, counter, dep_origin, dep_counter) VALUES ",
+    );
+    for index in 0..len {
+        if index > 0 {
+            sql.push(',');
+        }
+        let base = index * 4;
+        let _ = write!(
+            sql,
+            "(?{}, ?{}, ?{}, ?{})",
+            base + 1,
+            base + 2,
+            base + 3,
+            base + 4
+        );
+    }
+    sql
+}
+
+fn deps_insert_sql(cache: &DepsSqlCache, len: usize) -> Arc<str> {
+    if len <= MAX_CACHED_DEPS_ARITY {
+        let mut cache = cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache
+            .entry(len)
+            .or_insert_with(|| Arc::from(deps_insert_sql_for(len).as_str()))
+            .clone()
+    } else {
+        Arc::from(deps_insert_sql_for(len).as_str())
+    }
+}
+
+fn log_op(conn: &Connection, deps_sql_cache: &DepsSqlCache, op: &Op, status: i64) -> Result<()> {
     let (column, before, after): (Option<&str>, Option<Vec<u8>>, Option<Vec<u8>>) = match &op.change
     {
         Change::Insert { row } => (None, None, Some(values::encode_row(row)?)),
@@ -2009,31 +2055,28 @@ fn log_op(conn: &Connection, op: &Op, status: i64) -> Result<()> {
     drop(statement);
 
     if !op.deps.is_empty() {
-        let mut sql = String::from(
-            "INSERT OR IGNORE INTO _replicord_op_deps(origin_id, counter, dep_origin, dep_counter) VALUES ",
-        );
-        for index in 0..op.deps.len() {
-            if index > 0 {
-                sql.push(',');
-            }
-            let base = index * 4;
-            sql.push_str(&format!(
-                "(?{}, ?{}, ?{}, ?{})",
-                base + 1,
-                base + 2,
-                base + 3,
-                base + 4
-            ));
+        let own_counter = counter_to_i64(op.id.counter)?;
+        // The binding iterator below is infallible, so validate every counter
+        // before executing, as the previous owned-params construction did.
+        for (_, counter) in op.deps.iter() {
+            counter_to_i64(*counter)?;
         }
-        let mut params: Vec<Value> = Vec::with_capacity(op.deps.len() * 4);
-        for (origin, counter) in op.deps.iter() {
-            params.push(Value::Blob(op.id.origin.as_bytes().to_vec()));
-            params.push(Value::Integer(counter_to_i64(op.id.counter)?));
-            params.push(Value::Blob(origin.as_bytes().to_vec()));
-            params.push(Value::Integer(counter_to_i64(*counter)?));
-        }
+        let sql = deps_insert_sql(deps_sql_cache, op.deps.len());
         let mut statement = conn.prepare_cached(&sql)?;
-        statement.execute(rusqlite::params_from_iter(&params))?;
+        let own = op.id.origin.as_bytes().as_slice();
+        statement.execute(rusqlite::params_from_iter(op.deps.iter().flat_map(
+            |(origin, counter)| {
+                [
+                    ToSqlOutput::Borrowed(ValueRef::Blob(own)),
+                    ToSqlOutput::Borrowed(ValueRef::Integer(own_counter)),
+                    ToSqlOutput::Borrowed(ValueRef::Blob(origin.as_bytes().as_slice())),
+                    // Already validated above, so this conversion cannot fail.
+                    ToSqlOutput::Borrowed(ValueRef::Integer(
+                        counter_to_i64(*counter).unwrap_or(i64::MAX),
+                    )),
+                ]
+            },
+        )))?;
     }
     Ok(())
 }
@@ -2094,7 +2137,8 @@ fn statement_cache_capacity_for(tables: &TableRegistry) -> usize {
     // `build_table_sql` creates insert, delete and select-all, plus three
     // per-column statements (both update forms and the per-column select),
     // for every column. The fixed allowance covers the internal cached
-    // statements, including one deps insert per distinct dependency count.
+    // statements, including the multi-row deps insert for each cached
+    // dependency count.
     let per_table = tables.values().fold(0usize, |total, meta| {
         total.saturating_add(3usize.saturating_add(3usize.saturating_mul(meta.columns.len())))
     });
