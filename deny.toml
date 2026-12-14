@@ -6,6 +6,7 @@ allow = [
     "Unicode-3.0",
     "Zlib",
     "ISC",
+    "BSD-3-Clause",
 ]
 confidence-threshold = 0.93
 
