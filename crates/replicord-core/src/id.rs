@@ -35,9 +35,10 @@ impl PeerId {
 
     /// Lowercase hexadecimal representation, 64 characters.
     pub fn to_hex(&self) -> String {
+        use std::fmt::Write as _;
         let mut out = String::with_capacity(64);
         for byte in self.0 {
-            out.push_str(&format!("{byte:02x}"));
+            let _ = write!(out, "{byte:02x}");
         }
         out
     }

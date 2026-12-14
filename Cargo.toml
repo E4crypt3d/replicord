@@ -9,7 +9,6 @@ rust-version = "1.89"
 license = "MIT"
 repository = "https://github.com/E4crypt3d/replicord"
 homepage = "https://github.com/E4crypt3d/replicord"
-description = "Offline-first peer-to-peer replication for SQLite. No server needed."
 
 [workspace.dependencies]
 replicord-core = { path = "crates/replicord-core", version = "0.1.0" }

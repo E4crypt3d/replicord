@@ -312,89 +312,10 @@ Start with the three guides, then follow the topic you need.
 
 ## Prompt for AI agents
 
-Working with an AI coding agent? Paste this prompt, then your task. It encodes
-the rules in [AGENTS.md](AGENTS.md), so the agent follows them even when it
-does not open that file first.
-
-### Integrating Replicord into an application
+Paste this one line, then your task:
 
 ```text
-Integrate Replicord (Rust, v0.1.0) into this application for peer-to-peer
-SQLite replication. Follow these rules:
-
-1. Read first: README.md, docs/limitations.md, docs/architecture.md, and the
-   guide for your topic (docs/conflicts.md, docs/transports.md,
-   docs/security.md, docs/recovery.md, docs/snapshot.md). Do not guess API
-   behaviour that these documents state.
-2. Keep the core generic. Do not put this application's table names, field
-   names, or business rules into replicord or replicord-core. Express
-   application rules through TablePolicy and named custom resolvers.
-3. Open each database once through Replica and write only through that
-   connection. Writes from other connections to registered tables fail by
-   design; do not work around this.
-4. Register every replicated table (NOT NULL primary key, BINARY collation).
-   For rows created on multiple replicas, generate globally unique primary
-   keys (UUID/ULID/peer-scoped ids). never rely on SQLite-assigned
-   INTEGER PRIMARY KEY values.
-5. Choose a conflict policy per table or column explicitly. Default to
-   report-only unless the application has a stated merge rule. Any custom
-   resolver must be deterministic: same input, same output, on every replica.
-6. Pick a transport deliberately. Plain TCP/Unix/stdio is unauthenticated;
-   use mutual TLS (feature `tls`) or a TLS-terminating tunnel with a proven
-   identity, and set peer_id from the verified certificate. Keep frame-size
-   limits consistent on both ends; set timeouts.
-7. Sync with synchronize() and check the SyncReport (including `stalled`).
-   Surface Replica::conflicts() in the application; never discard a conflict
-   silently. Dismiss conflicts only after the application has handled them.
-8. Never copy a live database file as a sync mechanism, never edit
-   _replicord_* tables by hand, and never reuse a peer identity. New replicas
-   join by snapshot import (Replica::snapshot / import_snapshot) or by
-   incremental sync.
-9. Prune history only with prune_history() and a deliberate PrunePolicy, and
-   only after new replicas are bootstrapped. Handle Error::HistoryPruned by
-   seeding the peer from a snapshot.
-10. Add tests that two file-backed replicas converge for your schema,
-    including an offline-edit/reconnect case and a concurrent-edit case.
-    Run: cargo test --workspace --all-features
-        cargo clippy --workspace --all-targets --all-features -- -D warnings
-        cargo fmt --all -- --check
-    Report which commands you ran and their results. Do not claim a check
-    passed that you did not run.
-11. Document any limitation you hit in docs/limitations.md terms: what
-    happens, and what the application must do instead. Do not stub behaviour
-    with todo!(), unimplemented!(), or silently wrong return values.
-```
-
-### Contributing to the Replicord repository
-
-```text
-Work on the Replicord repository. Follow AGENTS.md exactly; in particular:
-
-1. Research before design: verify dependencies, versions, and behaviour
-   against primary sources (upstream source, official docs, crates.io
-   metadata). Record URLs and the observation date. Never invent a version,
-   capability, benchmark, or security guarantee.
-2. Reproduce before fixing: write the failing test or minimal reproducer,
-   run it, and confirm the failure before changing code.
-3. Implement the smallest correct change. Preserve every invariant in
-   plan.md section 1 (atomic business+log commit, cursors advance only after
-   durable apply, no silent discard, no clock-based causality, LWW opt-in and
-   deterministic, transport independent of the storage engine).
-4. No placeholders, no unwrap/expect on peer-controlled input, no panics from
-   library code, no todo numbers or checklist references in source comments.
-   Typed errors for every failure path.
-5. Tests are part of the change: positive, negative, boundary, and
-   failure-injection cases for every behaviour change.
-6. Run and report exact results for:
-       cargo test --workspace --all-features
-       cargo clippy --workspace --all-targets --all-features -- -D warnings
-       cargo fmt --all -- --check
-       cargo doc --workspace --no-deps --all-features
-7. Update docs and CHANGELOG.md in the same change as any behaviour or
-   compatibility change. Mark todo.md items only with evidence.
-8. Finish with the AGENTS.md end-of-phase report: what was implemented, files
-   touched, tests run with results, known limitations, remaining risks, next
-   steps. State plainly what you could not verify.
+Read README.md, AGENTS.md, docs/limitations.md, and docs/architecture.md first; keep replicord generic (no app tables or rules in core), use Replica for all writes, pick an explicit conflict policy per table, use authenticated TLS for untrusted networks, never copy live DB files or reuse peer IDs, and run cargo test, clippy, fmt, and doc before claiming done.
 ```
 
 ## Development

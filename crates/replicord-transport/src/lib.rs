@@ -1,8 +1,10 @@
 //! Byte-stream framing for Replicord.
 //!
 //! The sync driver exchanges whole frames; a stream transport needs to delimit
-//! them. Frames are prefixed with a 32-bit little-endian length. TLS, QUIC, and
-//! peer authentication build on this in a later phase.
+//! them. Frames are prefixed with a 32-bit little-endian length. This crate
+//! provides TCP, Unix sockets, stdio, mutual TLS, and WebSocket carriers
+//! behind the `tls` and `websocket` features. QUIC is not implemented; see
+//! `docs/limitations.md` before choosing a carrier.
 
 #![warn(missing_docs)]
 #![forbid(unsafe_code)]

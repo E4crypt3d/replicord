@@ -2,3 +2,32 @@ target/
 *.db
 *.db-wal
 *.db-shm
+*.db-journal
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+
+# Local tool state. Keep out of the repository.
+.perch/
+.freebuff/
+.idea/
+.vscode/
+
+# OS and editor junk.
+.DS_Store
+*~
+*.swp
+*.swo
+*.bak
+*.orig
+*.tmp
+*.log
+
+# Local coverage and benchmark output.
+coverage/
+htmlcov/
+*.profraw
+perf.data
+perf.data.old
+flamegraph.svg
