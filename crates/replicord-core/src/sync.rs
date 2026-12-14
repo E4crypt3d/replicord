@@ -211,7 +211,10 @@ fn push(
     config: &SyncConfig,
     report: &mut SyncReport,
 ) -> Result<usize> {
-    let mut peer = initial_peer_summary;
+    // Bound against the current summary, refreshed per batch: an ack may
+    // legitimately cover origins this replica learned during the pull phase
+    // of the same session, which the session-start summary does not yet hold.
+    let mut peer = bounded_progress(&initial_peer_summary, &store.summary()?);
     let mut sent_total = 0usize;
     let mut batches = 0usize;
     loop {
@@ -242,13 +245,14 @@ fn push(
             Message::Abort(abort) => return Err(remote_abort(abort)),
             other => return Err(Error::UnexpectedMessage(other.name())),
         };
-        if !ack.applied.dominates(&peer) {
+        let applied = bounded_progress(&ack.applied, &store.summary()?);
+        if !applied.dominates(&peer) {
             return Err(Error::InvalidOperation(
                 "peer acknowledgement regressed".into(),
             ));
         }
-        store.record_peer_progress(remote, &ack.applied)?;
-        if ack.applied == peer {
+        store.record_peer_progress(remote, &applied)?;
+        if applied == peer {
             // The peer applied nothing from this batch: it is blocked on a
             // dependency that lives on a third replica. Repeating the same
             // batch cannot help, so end the phase and leave it pending.
@@ -256,7 +260,7 @@ fn push(
             send(stream, &Message::Done, config)?;
             return Ok(sent_total);
         }
-        peer = ack.applied;
+        peer = applied;
     }
 }
 
@@ -393,6 +397,90 @@ mod tests {
         let bounded = bounded_progress(&claimed, &local);
         assert_eq!(bounded.get(&a), 5);
         assert_eq!(bounded.get(&b), 1);
+    }
+
+    #[test]
+    fn push_bounds_an_ack_that_claims_more_than_this_replica_holds() {
+        use std::collections::VecDeque;
+
+        struct RecordingStore {
+            recorded: Option<VersionVector>,
+        }
+        impl ReplicaStore for RecordingStore {
+            fn peer_id(&self) -> PeerId {
+                PeerId::from_bytes([9; 32])
+            }
+            fn schema_fingerprint(&self) -> [u8; 32] {
+                [0; 32]
+            }
+            fn summary(&self) -> Result<VersionVector> {
+                let mut summary = VersionVector::new();
+                summary.set(PeerId::from_bytes([1; 32]), 1);
+                Ok(summary)
+            }
+            fn ops_after(
+                &self,
+                peer: &VersionVector,
+                _limit: usize,
+                _max_bytes: usize,
+            ) -> Result<Vec<Op>> {
+                if peer.get(&PeerId::from_bytes([1; 32])) == 0 {
+                    Ok(vec![op(1, 0)])
+                } else {
+                    Ok(Vec::new())
+                }
+            }
+            fn apply(&mut self, _ops: &[Op]) -> Result<ApplyReport> {
+                Ok(ApplyReport::default())
+            }
+            fn record_peer_progress(
+                &mut self,
+                _peer: PeerId,
+                applied: &VersionVector,
+            ) -> Result<()> {
+                self.recorded = Some(applied.clone());
+                Ok(())
+            }
+            fn peer_progress(&self, _peer: PeerId) -> Result<Option<VersionVector>> {
+                Ok(self.recorded.clone())
+            }
+        }
+
+        struct QueuedStream {
+            incoming: VecDeque<Vec<u8>>,
+        }
+        impl MessageStream for QueuedStream {
+            fn send_frame(&mut self, _frame: &[u8]) -> Result<()> {
+                Ok(())
+            }
+            fn recv_frame(&mut self) -> Result<Vec<u8>> {
+                Ok(self.incoming.pop_front().expect("queued ack"))
+            }
+        }
+
+        let mut claimed = VersionVector::new();
+        claimed.set(PeerId::from_bytes([1; 32]), 999);
+        claimed.set(PeerId::from_bytes([7; 32]), 999);
+        let ack_frame = Message::Ack(Ack { applied: claimed })
+            .encode()
+            .expect("encode ack");
+        let mut store = RecordingStore { recorded: None };
+        let mut stream = QueuedStream {
+            incoming: VecDeque::from([ack_frame]),
+        };
+        let mut report = SyncReport::default();
+        push(
+            &mut store,
+            &mut stream,
+            PeerId::from_bytes([2; 32]),
+            VersionVector::new(),
+            &SyncConfig::default(),
+            &mut report,
+        )
+        .expect("push");
+        let recorded = store.recorded.expect("progress recorded");
+        assert_eq!(recorded.get(&PeerId::from_bytes([1; 32])), 1);
+        assert_eq!(recorded.get(&PeerId::from_bytes([7; 32])), 0);
     }
 
     #[test]

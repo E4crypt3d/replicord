@@ -3,6 +3,16 @@
 All notable changes are recorded here. The format follows Keep a Changelog and
 the crate follows semantic versioning once 1.0 is reached.
 
+## Unreleased
+
+### Fixed
+
+- Peer progress recorded from `Ack` messages, and the push cursor taken from a
+  handshake summary, are now capped at what this replica actually holds. A peer
+  that claimed operations this replica never produced could previously inflate
+  its recorded progress, and peer-aware pruning could then delete history the
+  peer still needed. Handshake progress already had this cap; batches did not.
+
 ## 0.1.0 — 2026-12-08
 
 First public release. Replicord 0.1.0 provides transactional change capture,
