@@ -496,3 +496,252 @@ fn a_panicking_resolver_aborts_cleanly_without_changing_data() {
     let summary = replica.summary().expect("summary");
     assert_eq!(summary.get(&origin), 0);
 }
+
+#[test]
+fn apply_converges_after_unregister_alter_table_and_reregister() {
+    let mut a = replica(peer(31), TablePolicy::lww());
+    let mut b = replica(peer(32), TablePolicy::lww());
+    let extra = |replica: &Replica, id: i64| -> Option<String> {
+        replica
+            .connection()
+            .query_row("SELECT extra FROM notes WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .expect("query")
+    };
+
+    insert_note(&a, 1, "base");
+    sync(&mut a, &mut b);
+    a.connection()
+        .execute("UPDATE notes SET body = 'v2', tag = 't2' WHERE id = 1", [])
+        .expect("update before schema change");
+    sync(&mut a, &mut b);
+    assert_eq!(body(&b, 1), Some("v2".to_owned()));
+
+    for peer_replica in [&mut a, &mut b] {
+        peer_replica.unregister_table("notes").expect("unregister");
+        peer_replica
+            .connection()
+            .execute("ALTER TABLE notes ADD COLUMN extra TEXT", [])
+            .expect("alter");
+        peer_replica
+            .register_table_with_policy("notes", TablePolicy::lww())
+            .expect("re-register");
+    }
+
+    a.connection()
+        .execute(
+            "INSERT INTO notes(id, body, tag, extra) VALUES (2, 'new', 'tag2', 'extra2')",
+            [],
+        )
+        .expect("insert after schema change");
+    a.connection()
+        .execute(
+            "UPDATE notes SET body = 'v3', extra = 'e3' WHERE id = 1",
+            [],
+        )
+        .expect("update after schema change");
+    sync(&mut a, &mut b);
+    sync(&mut a, &mut b);
+
+    assert_eq!(body(&b, 1), Some("v3".to_owned()));
+    assert_eq!(extra(&b, 1), Some("e3".to_owned()));
+    assert_eq!(body(&b, 2), Some("new".to_owned()));
+    assert_eq!(extra(&b, 2), Some("extra2".to_owned()));
+
+    a.connection()
+        .execute("DELETE FROM notes WHERE id = 2", [])
+        .expect("delete after schema change");
+    sync(&mut a, &mut b);
+    assert_eq!(body(&a, 2), None);
+    assert_eq!(body(&b, 2), None);
+
+    b.connection()
+        .execute("UPDATE notes SET extra = 'from b' WHERE id = 1", [])
+        .expect("b update after schema change");
+    sync(&mut a, &mut b);
+    assert_eq!(extra(&a, 1), Some("from b".to_owned()));
+    assert_eq!(body(&a, 1), body(&b, 1));
+    assert!(a.conflicts().expect("conflicts").is_empty());
+    assert!(b.conflicts().expect("conflicts").is_empty());
+}
+
+#[test]
+fn wide_schema_apply_succeeds_across_tables_and_columns() {
+    const TABLES: usize = 4;
+    const COLUMNS: usize = 10;
+    let column_names = (0..COLUMNS)
+        .map(|column| format!("c{column}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let schema = (0..TABLES)
+        .map(|table| {
+            let columns = (0..COLUMNS)
+                .map(|column| format!("c{column} TEXT"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("CREATE TABLE wide{table} (id INTEGER PRIMARY KEY, {columns});")
+        })
+        .collect::<String>();
+    let open = |byte: u8| {
+        let mut replica = Replica::open_in_memory(ReplicaConfig::new(peer(byte))).expect("open");
+        replica.connection().execute_batch(&schema).expect("schema");
+        for table in 0..TABLES {
+            replica
+                .register_table_with_policy(&format!("wide{table}"), TablePolicy::lww())
+                .expect("register");
+        }
+        replica
+    };
+    let mut a = open(41);
+    let mut b = open(42);
+    let cell = |replica: &Replica, table: usize, column: usize| -> Option<String> {
+        let sql = format!("SELECT c{column} FROM wide{table} WHERE id = 1");
+        replica
+            .connection()
+            .query_row(&sql, [], |row| row.get(0))
+            .optional()
+            .expect("query")
+    };
+
+    for table in 0..TABLES {
+        let values = (0..COLUMNS)
+            .map(|column| format!("'t{table}c{column}-v1'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        a.connection()
+            .execute(
+                &format!("INSERT INTO wide{table}(id, {column_names}) VALUES (1, {values})"),
+                [],
+            )
+            .expect("insert");
+    }
+    sync(&mut a, &mut b);
+
+    for table in 0..TABLES {
+        for column in 0..COLUMNS {
+            a.connection()
+                .execute(
+                    &format!(
+                        "UPDATE wide{table} SET c{column} = 't{table}c{column}-v2' WHERE id = 1"
+                    ),
+                    [],
+                )
+                .expect("update");
+        }
+    }
+    sync(&mut a, &mut b);
+    sync(&mut a, &mut b);
+
+    for table in 0..TABLES {
+        for column in 0..COLUMNS {
+            let expected = Some(format!("t{table}c{column}-v2"));
+            assert_eq!(cell(&a, table, column), expected);
+            assert_eq!(cell(&b, table, column), expected);
+        }
+    }
+
+    for table in [1usize, 3] {
+        a.connection()
+            .execute(&format!("DELETE FROM wide{table} WHERE id = 1"), [])
+            .expect("delete");
+    }
+    sync(&mut a, &mut b);
+
+    for table in 0..TABLES {
+        let expected = if table % 2 == 0 {
+            Some(format!("t{table}c0-v2"))
+        } else {
+            None
+        };
+        assert_eq!(cell(&a, table, 0), expected);
+        assert_eq!(cell(&b, table, 0), expected);
+    }
+    assert!(a.conflicts().expect("conflicts").is_empty());
+    assert!(b.conflicts().expect("conflicts").is_empty());
+    assert_eq!(a.pending_count().expect("pending"), 0);
+    assert_eq!(b.pending_count().expect("pending"), 0);
+}
+
+#[test]
+fn report_only_updates_and_deletes_converge_across_multiple_batches() {
+    let a = replica(peer(51), TablePolicy::report_only());
+    let b = replica(peer(52), TablePolicy::report_only());
+    let apply_new = |source: &Replica, dest: &Replica| {
+        let peer = dest.summary().expect("summary");
+        let batch = source.ops_after(&peer, 10_000, usize::MAX).expect("batch");
+        let report = dest.apply_ops(&batch).expect("apply");
+        assert_eq!(report.conflicts, 0);
+        assert_eq!(report.superseded, 0);
+        assert_eq!(report.buffered, 0);
+        assert_eq!(report.drained, 0);
+        assert_eq!(report.duplicates, 0);
+        report
+    };
+    let tag = |replica: &Replica, id: i64| -> Option<String> {
+        replica
+            .connection()
+            .query_row("SELECT tag FROM notes WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()
+            .expect("query")
+    };
+
+    insert_note(&a, 1, "one");
+    insert_note(&a, 2, "two");
+    insert_note(&a, 3, "three");
+    assert_eq!(apply_new(&a, &b).applied, 3);
+
+    a.connection()
+        .execute("UPDATE notes SET body = 'one-v2' WHERE id = 1", [])
+        .expect("update");
+    assert_eq!(apply_new(&a, &b).applied, 1);
+    assert_eq!(body(&b, 1), Some("one-v2".to_owned()));
+
+    a.connection()
+        .execute(
+            "UPDATE notes SET body = 'one-v3', tag = 'tag1' WHERE id = 1",
+            [],
+        )
+        .expect("update");
+    a.connection()
+        .execute("UPDATE notes SET body = 'two-v2' WHERE id = 2", [])
+        .expect("update");
+    assert_eq!(apply_new(&a, &b).applied, 3);
+
+    a.connection()
+        .execute("DELETE FROM notes WHERE id = 3", [])
+        .expect("delete");
+    assert_eq!(apply_new(&a, &b).applied, 1);
+
+    a.connection()
+        .execute("UPDATE notes SET body = 'two-v3' WHERE id = 2", [])
+        .expect("update");
+    assert_eq!(apply_new(&a, &b).applied, 1);
+
+    assert_eq!(body(&b, 1), Some("one-v3".to_owned()));
+    assert_eq!(tag(&b, 1), Some("tag1".to_owned()));
+    assert_eq!(body(&b, 2), Some("two-v3".to_owned()));
+    assert_eq!(body(&b, 3), None);
+
+    b.connection()
+        .execute("UPDATE notes SET body = 'from b' WHERE id = 1", [])
+        .expect("b update");
+    assert_eq!(apply_new(&b, &a).applied, 1);
+    assert_eq!(body(&a, 1), Some("from b".to_owned()));
+
+    a.connection()
+        .execute("DELETE FROM notes WHERE id = 2", [])
+        .expect("delete");
+    assert_eq!(apply_new(&a, &b).applied, 1);
+
+    assert_eq!(body(&a, 1), body(&b, 1));
+    assert_eq!(body(&a, 2), None);
+    assert_eq!(body(&b, 2), None);
+    assert_eq!(body(&a, 3), None);
+    assert_eq!(body(&b, 3), None);
+    assert!(a.conflicts().expect("conflicts").is_empty());
+    assert!(b.conflicts().expect("conflicts").is_empty());
+}

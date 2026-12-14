@@ -861,6 +861,7 @@ impl Replica {
         )?;
         tx.commit()?;
         self.has_baseline = true;
+        self.invalidate_pending_drain();
         Ok(imported)
     }
 }
@@ -1144,6 +1145,7 @@ impl Replica {
         )?;
         tx.commit()?;
         self.has_baseline = true;
+        self.invalidate_pending_drain();
         Ok(report)
     }
 }

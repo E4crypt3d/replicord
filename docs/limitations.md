@@ -87,6 +87,12 @@ requirements, which are stated in `docs/transports.md`.
 - **One replica connection, one sync session at a time.** `Replica` is `Send`
   but not a thread-safe shared handle; use one connection per thread or guard it
   with a mutex. Apply refuses to start inside an application transaction.
+  The pending-drain fixpoint claim is per-`Replica`-instance and held in
+  memory; a simultaneous second handle on the same file is unsupported, as
+  above. Even so, the SQLite `data_version` guard prevents a permanent
+  drain stall in sequential dual-handle swaps (regression-tested); the
+  worst case is a one-batch delay. This is not concurrent dual-handle
+  support.
 - **Remembered peer progress is bounded** (`max_known_peers`, 4096 by default).
   A peer that reaches the bound stops the session with a typed resource-limit
   error; update of an already known peer continues to work.

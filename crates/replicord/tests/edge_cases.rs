@@ -48,6 +48,18 @@ fn bodies(replica: &Replica) -> Vec<(i64, String)> {
         .expect("collect")
 }
 
+fn winner_index_present(replica: &Replica) -> bool {
+    let count: i64 = replica
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = '_replicord_ops_winner'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("query");
+    count == 1
+}
+
 #[test]
 fn multi_row_statements_capture_each_row() {
     let replica = new_replica(peer(1));
@@ -797,26 +809,72 @@ fn a_conflict_does_not_abort_the_rest_of_the_batch() {
 }
 
 #[test]
-fn the_lww_winner_index_exists_only_when_needed() {
-    let index_present = |replica: &Replica| -> bool {
-        let count: i64 = replica
-            .connection()
-            .query_row(
-                "SELECT count(*) FROM sqlite_master WHERE type = 'index' AND name = '_replicord_ops_winner'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("query");
-        count == 1
-    };
+fn the_winner_index_is_always_present() {
     let replica = new_replica(peer(1));
-    assert!(!index_present(&replica));
+    assert!(winner_index_present(&replica));
 
     let mut lww = Replica::open_in_memory(ReplicaConfig::new(peer(2))).expect("open");
     lww.connection().execute_batch(SCHEMA).expect("schema");
     lww.register_table_with_policy("notes", TablePolicy::lww())
         .expect("register");
-    assert!(index_present(&lww));
+    assert!(winner_index_present(&lww));
+
+    lww.unregister_table("notes").expect("unregister");
+    assert!(winner_index_present(&lww));
+}
+
+#[test]
+fn a_dropped_winner_index_is_recreated_on_reopen() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("winner.db");
+    let target_id = peer(2);
+
+    let source = new_replica(peer(1));
+    insert_note(&source, 1, "one");
+    insert_note(&source, 2, "two");
+    insert_note(&source, 3, "three");
+    let insert_ops = source
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("insert ops");
+    assert_eq!(insert_ops.len(), 3);
+
+    {
+        let mut target = Replica::open(&path, ReplicaConfig::new(target_id)).expect("open");
+        target.connection().execute_batch(SCHEMA).expect("schema");
+        target.register_table("notes").expect("register");
+        target.apply_ops(&insert_ops).expect("apply inserts");
+        target
+            .connection()
+            .execute_batch("DROP INDEX _replicord_ops_winner")
+            .expect("drop index");
+        assert!(!winner_index_present(&target));
+    }
+
+    source
+        .connection()
+        .execute("UPDATE notes SET body = 'updated' WHERE id = 1", [])
+        .expect("update");
+    source
+        .connection()
+        .execute("DELETE FROM notes WHERE id = 2", [])
+        .expect("delete");
+    let all_ops = source
+        .ops_after(&VersionVector::new(), 10, usize::MAX)
+        .expect("ops");
+    let later_ops = &all_ops[insert_ops.len()..];
+    assert_eq!(later_ops.len(), 2);
+
+    let target = Replica::open(&path, ReplicaConfig::new(target_id)).expect("reopen");
+    assert!(winner_index_present(&target));
+    let report = target
+        .apply_ops(later_ops)
+        .expect("apply update and delete");
+    assert_eq!(report.applied, 2);
+    assert_eq!(report.conflicts, 0);
+    assert_eq!(
+        bodies(&target),
+        vec![(1, "updated".into()), (3, "three".into())]
+    );
 }
 
 #[test]

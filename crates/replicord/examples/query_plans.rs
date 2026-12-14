@@ -83,4 +83,36 @@ fn main() {
         "conflicts, newest first",
         "SELECT table_name, pk FROM _replicord_conflicts ORDER BY id DESC LIMIT 50",
     );
+
+    let mut report_only =
+        Replica::open_in_memory(ReplicaConfig::new(PeerId::from_bytes([2; 32]))).expect("open");
+    report_only
+        .connection()
+        .execute_batch(SCHEMA)
+        .expect("schema");
+    report_only
+        .register_table_with_policy("notes", TablePolicy::report_only())
+        .expect("register");
+    for id in 0..1000 {
+        report_only
+            .connection()
+            .execute("INSERT INTO notes (id, body) VALUES (?1, 'body')", [id])
+            .expect("insert");
+    }
+    let conn = report_only.connection();
+    show(
+        conn,
+        "report-only presence winner",
+        "SELECT lamport FROM _replicord_ops
+         WHERE table_name = 'notes' AND pk = x'00' AND kind IN (1, 3)
+         ORDER BY lamport DESC, origin_id DESC, counter DESC LIMIT 1",
+    );
+    show(
+        conn,
+        "report-only column winner",
+        "SELECT lamport FROM _replicord_ops
+         WHERE table_name = 'notes' AND pk = x'00'
+           AND (kind = 1 OR (kind = 2 AND column_name = 'body'))
+         ORDER BY lamport DESC, origin_id DESC, counter DESC LIMIT 1",
+    );
 }

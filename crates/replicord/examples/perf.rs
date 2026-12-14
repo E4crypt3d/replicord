@@ -206,4 +206,72 @@ fn main() {
         .query_row("SELECT count(*) FROM notes", [], |row| row.get(0))
         .expect("count");
     assert_eq!(synced as usize, ROWS);
+
+    let update_rows = 1_000usize;
+    let update_source = open_with(5, TablePolicy::report_only());
+    update_source
+        .connection()
+        .execute_batch("BEGIN")
+        .expect("begin");
+    for id in 0..update_rows {
+        update_source
+            .connection()
+            .execute(
+                "INSERT INTO notes(id, body) VALUES (?1, ?2)",
+                rusqlite::params![id as i64, "body"],
+            )
+            .expect("insert");
+    }
+    update_source
+        .connection()
+        .execute_batch("COMMIT")
+        .expect("commit");
+    update_source
+        .connection()
+        .execute_batch("BEGIN")
+        .expect("begin");
+    for id in 0..update_rows {
+        update_source
+            .connection()
+            .execute(
+                "UPDATE notes SET body = 'updated-body', done = 1 WHERE id = ?1",
+                [id as i64],
+            )
+            .expect("update");
+    }
+    update_source
+        .connection()
+        .execute_batch("COMMIT")
+        .expect("commit");
+    let exported_updates = update_source
+        .ops_after(&VersionVector::new(), update_rows * 3, usize::MAX)
+        .expect("export");
+    assert_eq!(exported_updates.len(), update_rows * 3);
+    let (update_insert_ops, update_ops) = exported_updates.split_at(update_rows);
+    assert_eq!(update_ops.len(), update_rows * 2);
+
+    let update_target = open_with(6, TablePolicy::report_only());
+    for batch in update_insert_ops.chunks(512) {
+        update_target.apply_ops(batch).expect("apply inserts");
+    }
+    let update_started = Instant::now();
+    for batch in update_ops.chunks(512) {
+        update_target.apply_ops(batch).expect("apply updates");
+    }
+    let update_time = update_started.elapsed().as_secs_f64();
+    println!(
+        "apply report-only updates: {} ops in {update_time:.3}s ({:.0} ops/s, {:.1} us/op)",
+        update_ops.len(),
+        update_ops.len() as f64 / update_time,
+        update_time * 1_000_000.0 / update_ops.len() as f64
+    );
+    let updated: i64 = update_target
+        .connection()
+        .query_row(
+            "SELECT count(*) FROM notes WHERE body = 'updated-body' AND done = 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(updated as usize, update_rows);
 }

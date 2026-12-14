@@ -100,7 +100,11 @@ by the hot statements. On SQLite 3.54.1:
   (`table_name, pk, lamport DESC, origin_id DESC, counter DESC`), so they stop
   at the first matching row instead of sorting.
 - Dependency range reads use the `(origin_id, counter)` primary-key index.
-- The pending-usage scan runs once per apply batch, not per operation.
+- Pending drain is relevance-gated: when no blocker origin has advanced past
+  the per-instance fixpoint claim (clock, blocker origins, pending count,
+  SQLite `data_version`), an unrelated batch does not decode the parked
+  backlog; a drain that runs loads the pending set once (see
+  `BENCHMARK_RESULTS.md`, 2026-12-14).
 
 The winner index exists only while a table with a resolved (LWW or custom)
 policy is registered; ReportOnly-only databases do not pay its write cost.
@@ -121,7 +125,11 @@ policy is registered; ReportOnly-only databases do not pay its write cost.
   prepared statements, and borrows values instead of copying text and blobs
   into owned `rusqlite::Value`s.
 - The pending queue keeps a cached `(count, bytes)` budget for the duration of
-  one apply transaction, so a large queue cannot turn into quadratic scans.
+  one apply transaction. Pending drain is relevance-gated by a per-instance
+  in-memory fixpoint claim (clock, blocker origins, pending count, SQLite
+  `data_version`): when no blocker origin has advanced, the parked backlog
+  is not fully decoded; when a drain does run, the pending set is loaded
+  once and the fixpoint is resolved in memory.
 
 ## File-backed and soak results
 

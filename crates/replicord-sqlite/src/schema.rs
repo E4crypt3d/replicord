@@ -266,18 +266,16 @@ pub fn verify_clock_against_log(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The winner index is only needed when at least one table resolves conflicts.
-/// Keeping it out of report-only databases avoids a large index write on every
-/// captured operation.
-pub fn ensure_winner_index(conn: &Connection, needed: bool) -> Result<()> {
-    if needed {
-        conn.execute_batch(
-            "CREATE INDEX IF NOT EXISTS _replicord_ops_winner
-             ON _replicord_ops(table_name, pk, lamport DESC, origin_id DESC, counter DESC)",
-        )?;
-    } else {
-        conn.execute_batch("DROP INDEX IF EXISTS _replicord_ops_winner")?;
-    }
+/// Ensure the winner index exists.
+///
+/// Presence and per-column winner lookups run for every policy, including
+/// report-only updates and deletes, so the index is always present. Creating
+/// it unconditionally also gives existing databases the index on next open.
+pub fn ensure_winner_index(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS _replicord_ops_winner
+         ON _replicord_ops(table_name, pk, lamport DESC, origin_id DESC, counter DESC)",
+    )?;
     Ok(())
 }
 

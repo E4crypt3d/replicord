@@ -1,6 +1,7 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use replicord_core::{
@@ -89,7 +90,9 @@ pub struct Replica {
     max_pending_bytes: usize,
     max_known_peers: usize,
     pub(crate) sql: std::collections::BTreeMap<String, TableSql>,
+    statement_cache_capacity: usize,
     resolvers: ResolverRegistry,
+    pending_drain: Mutex<Option<PendingDrainState>>,
 }
 
 impl std::fmt::Debug for Replica {
@@ -138,7 +141,6 @@ impl Replica {
     ) -> Result<Self> {
         check_sqlite_version()?;
         conn.busy_timeout(config.busy_timeout)?;
-        conn.set_prepared_statement_cache_capacity(128);
         if config.synchronous == Synchronous::Full {
             conn.pragma_update(None, "synchronous", "FULL")?;
         }
@@ -160,11 +162,10 @@ impl Replica {
                 capture::install_triggers(&conn, meta)?;
             }
         }
-        schema::ensure_winner_index(
-            &conn,
-            tables.values().any(|meta| policy_is_resolved(&meta.policy)),
-        )?;
+        schema::ensure_winner_index(&conn)?;
         let fingerprint = schema::global_fingerprint(&tables)?;
+        let statement_cache_capacity = statement_cache_capacity_for(&tables);
+        conn.set_prepared_statement_cache_capacity(statement_cache_capacity);
         let has_baseline: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM _replicord_baseline WHERE id = 0)",
             [],
@@ -186,8 +187,19 @@ impl Replica {
             max_pending_bytes: config.max_pending_bytes,
             max_known_peers: config.max_known_peers,
             sql,
+            statement_cache_capacity,
             resolvers: ResolverRegistry::new(),
+            pending_drain: Mutex::new(None),
         })
+    }
+
+    /// Grow (never shrink) the statement cache to cover the live tables.
+    fn refresh_statement_cache_capacity(&mut self) {
+        let needed = statement_cache_capacity_for(&self.tables);
+        if needed > self.statement_cache_capacity {
+            self.statement_cache_capacity = needed;
+            self.conn.set_prepared_statement_cache_capacity(needed);
+        }
     }
 
     /// The connection that owns the capture functions and triggers.
@@ -249,6 +261,7 @@ impl Replica {
         )?;
         tx.commit()?;
         self.peer_id = peer_id;
+        self.invalidate_pending_drain();
         Ok(())
     }
 
@@ -347,12 +360,8 @@ impl Replica {
         self.sql
             .insert(table.to_owned(), build_table_sql(&inspected));
         self.tables.insert(table.to_owned(), inspected.clone());
-        schema::ensure_winner_index(
-            &self.conn,
-            self.tables
-                .values()
-                .any(|meta| policy_is_resolved(&meta.policy)),
-        )?;
+        self.refresh_statement_cache_capacity();
+        schema::ensure_winner_index(&self.conn)?;
         self.fingerprint = schema::global_fingerprint(&self.tables)?;
         Ok(inspected)
     }
@@ -393,12 +402,8 @@ impl Replica {
         self.sql
             .insert(table.to_owned(), build_table_sql(&inspected));
         self.tables.insert(table.to_owned(), inspected.clone());
-        schema::ensure_winner_index(
-            &self.conn,
-            self.tables
-                .values()
-                .any(|meta| policy_is_resolved(&meta.policy)),
-        )?;
+        self.refresh_statement_cache_capacity();
+        schema::ensure_winner_index(&self.conn)?;
         self.fingerprint = schema::global_fingerprint(&self.tables)?;
         Ok(inspected)
     }
@@ -432,13 +437,10 @@ impl Replica {
 
         self.tables.remove(&key);
         self.sql.remove(&key);
-        schema::ensure_winner_index(
-            &self.conn,
-            self.tables
-                .values()
-                .any(|meta| policy_is_resolved(&meta.policy)),
-        )?;
+        self.refresh_statement_cache_capacity();
+        schema::ensure_winner_index(&self.conn)?;
         self.fingerprint = schema::global_fingerprint(&self.tables)?;
+        self.invalidate_pending_drain();
         Ok(deleted > 0)
     }
 
@@ -941,6 +943,25 @@ impl Replica {
             .collect()
     }
 
+    fn with_pending_drain<R>(&self, f: impl FnOnce(&mut Option<PendingDrainState>) -> R) -> R {
+        match self.pending_drain.lock() {
+            Ok(mut guard) => f(&mut guard),
+            Err(poisoned) => f(&mut poisoned.into_inner()),
+        }
+    }
+
+    fn pending_drain_state(&self) -> Option<PendingDrainState> {
+        self.with_pending_drain(|state| state.clone())
+    }
+
+    fn store_pending_drain_state(&self, state: PendingDrainState) {
+        self.with_pending_drain(|current| *current = Some(state));
+    }
+
+    pub(crate) fn invalidate_pending_drain(&self) {
+        self.with_pending_drain(|current| *current = None);
+    }
+
     /// Validate and apply a batch atomically. Safe to call with duplicates and
     /// with operations whose dependencies have not arrived yet.
     pub fn apply_ops(&self, ops: &[Op]) -> Result<ApplyReport> {
@@ -954,12 +975,32 @@ impl Replica {
                 replicord_core::MAX_OPS_PER_MESSAGE
             )));
         }
+        // Read before BEGIN: a read inside the write transaction may not
+        // reflect commits from other connections made before it. Own
+        // connection writes do not change this counter.
+        let data_version: i64 = self
+            .conn
+            .pragma_query_value(None, "data_version", |row| row.get::<_, i64>(0))?;
         let tx = ImmediateTx::begin(&self.conn)?;
         let capture_guard = CaptureOff::new(Arc::clone(&self.capture));
         let mut clock = read_clock(tx.conn)?;
         let mut report = ApplyReport::default();
         let mut pending = pending_usage(tx.conn)?;
+        // The stored state is a fixpoint claim: at its clock, no parked
+        // operation was ready. A parked count that no longer matches the
+        // claim means the pending set changed outside apply_ops (another
+        // connection parked or removed operations), so the claim is stale.
+        // A data_version change means another connection committed since
+        // the claim, which can swap the parked set for a different one of
+        // the same size; the claim is stale then too.
+        let mut drain_state = self.pending_drain_state();
+        if drain_state.as_ref().is_some_and(|state| {
+            state.pending_ops != pending.ops || state.data_version != data_version
+        }) {
+            drain_state = None;
+        }
         let mut max_lamport = 0u64;
+        let mut new_blockers: BTreeSet<PeerId> = BTreeSet::new();
 
         for op in ops {
             max_lamport = max_lamport.max(self.consider(
@@ -968,10 +1009,30 @@ impl Replica {
                 &mut clock,
                 &mut report,
                 &mut pending,
+                &mut new_blockers,
             )?);
         }
-        max_lamport =
-            max_lamport.max(self.drain_pending(tx.conn, &mut clock, &mut report, &mut pending)?);
+        // Ready parked operations can only appear when an origin that a
+        // parked operation depends on (or the origin of a parked operation
+        // itself, for duplicate cleanup) has advanced past the fixpoint
+        // clock. Advancement of any other origin cannot change readiness,
+        // because dependencies against every other origin were already
+        // satisfied at the fixpoint and remain satisfied.
+        let should_drain = match &drain_state {
+            None => true,
+            Some(state) => state
+                .blockers
+                .iter()
+                .chain(new_blockers.iter())
+                .any(|origin| clock.get(origin) > state.clock.get(origin)),
+        };
+        let mut drained_blockers: BTreeSet<PeerId> = BTreeSet::new();
+        if should_drain {
+            let (drain_max, blockers) =
+                self.drain_pending(tx.conn, &mut clock, &mut report, &mut pending)?;
+            max_lamport = max_lamport.max(drain_max);
+            drained_blockers = blockers;
+        }
         advance_lamport(tx.conn, max_lamport)?;
 
         // Durability only needs the final prefix per origin for this commit;
@@ -979,6 +1040,31 @@ impl Replica {
         persist_clock(tx.conn, &clock)?;
         tx.commit()?;
         drop(capture_guard);
+        // Publish the fixpoint claim only after the commit succeeds. When the
+        // drain was skipped, no blocker origin advanced, so the claim moves
+        // to the current clock with the enlarged blocker set: operations
+        // parked by this batch were verified not ready at this clock.
+        let blockers = if should_drain {
+            drained_blockers
+        } else {
+            let mut blockers = drain_state
+                .as_ref()
+                .map(|state| state.blockers.clone())
+                .unwrap_or_default();
+            blockers.extend(new_blockers);
+            blockers
+        };
+        // The batch-start data_version is stored with the claim. The
+        // IMMEDIATE transaction blocked other writers during the batch
+        // and own writes do not change the counter, so the value is exact
+        // at publication; external commits after publication bump it and
+        // are detected at the next batch.
+        self.store_pending_drain_state(PendingDrainState {
+            clock,
+            blockers,
+            pending_ops: pending.ops,
+            data_version,
+        });
         Ok(report)
     }
 
@@ -989,6 +1075,7 @@ impl Replica {
         clock: &mut VersionVector,
         report: &mut ApplyReport,
         pending_usage: &mut PendingUsage,
+        new_blockers: &mut BTreeSet<PeerId>,
     ) -> Result<u64> {
         op.validate().map_err(|error| Error::InvalidOperation {
             op: op.id.to_string(),
@@ -1010,6 +1097,12 @@ impl Replica {
             return Ok(0);
         }
         if !deps_satisfied(&op.deps, clock) {
+            new_blockers.insert(op.id.origin);
+            for (dep_origin, dep_counter) in op.deps.iter() {
+                if *dep_counter > clock.get(dep_origin) {
+                    new_blockers.insert(*dep_origin);
+                }
+            }
             if pending_contains(conn, op.id)? {
                 report.duplicates += 1;
             } else {
@@ -1163,10 +1256,13 @@ impl Replica {
         params.push(after);
         params.extend(op.pk.iter());
         params.push(before);
-        match conn.execute(
-            statement,
-            rusqlite::params_from_iter(params.iter().copied().map(values::Param)),
-        ) {
+        let executed = {
+            let mut update = conn.prepare_cached(statement)?;
+            update.execute(rusqlite::params_from_iter(
+                params.iter().copied().map(values::Param),
+            ))
+        };
+        match executed {
             Ok(1) => Ok(Outcome::Applied),
             Ok(_) => match read_column(conn, sql, &op.pk, column)? {
                 None => Ok(Outcome::Conflict("row does not exist for update".into())),
@@ -1200,17 +1296,20 @@ impl Replica {
             Some(current) if current != before => Ok(Outcome::Conflict(
                 "row changed since the operation was created".into(),
             )),
-            Some(_) => match conn.execute(
-                &sql.delete,
-                rusqlite::params_from_iter(op.pk.iter().map(values::Param)),
-            ) {
-                Ok(0) => Ok(Outcome::Noop),
-                Ok(_) => Ok(Outcome::Applied),
-                Err(error) if is_constraint_violation(&error) => {
-                    Ok(Outcome::Conflict(format!("constraint violation: {error}")))
+            Some(_) => {
+                let executed = {
+                    let mut delete = conn.prepare_cached(&sql.delete)?;
+                    delete.execute(rusqlite::params_from_iter(op.pk.iter().map(values::Param)))
+                };
+                match executed {
+                    Ok(0) => Ok(Outcome::Noop),
+                    Ok(_) => Ok(Outcome::Applied),
+                    Err(error) if is_constraint_violation(&error) => {
+                        Ok(Outcome::Conflict(format!("constraint violation: {error}")))
+                    }
+                    Err(error) => Err(error.into()),
                 }
-                Err(error) => Err(error.into()),
-            },
+            }
         }
     }
 
@@ -1305,10 +1404,11 @@ impl Replica {
             }
             Some(_) => {}
         }
-        match conn.execute(
-            &sql.delete,
-            rusqlite::params_from_iter(op.pk.iter().map(values::Param)),
-        ) {
+        let executed = {
+            let mut delete = conn.prepare_cached(&sql.delete)?;
+            delete.execute(rusqlite::params_from_iter(op.pk.iter().map(values::Param)))
+        };
+        match executed {
             Ok(_) => Ok(Outcome::Applied),
             Err(error) if is_constraint_violation(&error) => {
                 Ok(Outcome::Conflict(format!("constraint violation: {error}")))
@@ -1435,19 +1535,26 @@ impl Replica {
         clock: &mut VersionVector,
         report: &mut ApplyReport,
         pending_usage: &mut PendingUsage,
-    ) -> Result<u64> {
+    ) -> Result<(u64, BTreeSet<PeerId>)> {
         let mut highest = 0u64;
         if pending_usage.ops == 0 {
-            return Ok(highest);
+            return Ok((highest, BTreeSet::new()));
         }
-        let mut passes = pending_usage.ops + 1;
+        // Load and decode the parked operations once. Each pass scans the
+        // remaining operations in load order; a pass that makes progress
+        // removes at least one operation, so the loop reaches a fixpoint.
+        // Database deletions follow the same order as before: a duplicate is
+        // deleted before it is counted, and a ready operation is applied
+        // before its parked copy is deleted. The surrounding transaction
+        // rolls every partial pass back on error.
+        let mut remaining = load_pending(conn)?;
         loop {
-            let pending = load_pending(conn)?;
-            if pending.is_empty() {
-                return Ok(highest);
+            if remaining.is_empty() {
+                break;
             }
             let mut progressed = false;
-            for (op, encoded_len) in pending {
+            let mut next: Vec<(Op, usize)> = Vec::with_capacity(remaining.len());
+            for (op, encoded_len) in remaining {
                 if op.id.counter <= clock.get(&op.id.origin) {
                     // The same operation arrived in this batch and was applied
                     // before the parked copy was drained.
@@ -1463,13 +1570,25 @@ impl Replica {
                     pending_usage.bytes = pending_usage.bytes.saturating_sub(encoded_len);
                     report.drained += 1;
                     progressed = true;
+                } else {
+                    next.push((op, encoded_len));
                 }
             }
-            passes -= 1;
-            if !progressed || passes == 0 {
-                return Ok(highest);
+            remaining = next;
+            if !progressed {
+                break;
             }
         }
+        let mut blockers: BTreeSet<PeerId> = BTreeSet::new();
+        for (op, _) in &remaining {
+            blockers.insert(op.id.origin);
+            for (dep_origin, dep_counter) in op.deps.iter() {
+                if *dep_counter > clock.get(dep_origin) {
+                    blockers.insert(*dep_origin);
+                }
+            }
+        }
+        Ok((highest, blockers))
     }
 }
 
@@ -1774,8 +1893,10 @@ fn deps_satisfied(deps: &VersionVector, clock: &VersionVector) -> bool {
 }
 
 fn pending_contains(conn: &Connection, id: OpId) -> Result<bool> {
-    let exists: bool = conn.query_row(
+    let mut statement = conn.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM _replicord_pending WHERE origin_id = ?1 AND counter = ?2)",
+    )?;
+    let exists: bool = statement.query_row(
         rusqlite::params![id.origin.as_bytes().as_slice(), counter_to_i64(id.counter)?],
         |row| row.get(0),
     )?;
@@ -1783,23 +1904,38 @@ fn pending_contains(conn: &Connection, id: OpId) -> Result<bool> {
 }
 
 fn store_pending(conn: &Connection, op: &Op, encoded: &[u8]) -> Result<()> {
-    conn.execute(
+    let mut statement = conn.prepare_cached(
         "INSERT OR IGNORE INTO _replicord_pending(origin_id, counter, op) VALUES (?1, ?2, ?3)",
-        rusqlite::params![
-            op.id.origin.as_bytes().as_slice(),
-            counter_to_i64(op.id.counter)?,
-            encoded
-        ],
     )?;
+    statement.execute(rusqlite::params![
+        op.id.origin.as_bytes().as_slice(),
+        counter_to_i64(op.id.counter)?,
+        encoded
+    ])?;
     Ok(())
 }
 
 fn delete_pending(conn: &Connection, id: OpId) -> Result<()> {
-    conn.execute(
-        "DELETE FROM _replicord_pending WHERE origin_id = ?1 AND counter = ?2",
-        rusqlite::params![id.origin.as_bytes().as_slice(), counter_to_i64(id.counter)?],
-    )?;
+    let mut statement = conn
+        .prepare_cached("DELETE FROM _replicord_pending WHERE origin_id = ?1 AND counter = ?2")?;
+    statement.execute(rusqlite::params![
+        id.origin.as_bytes().as_slice(),
+        counter_to_i64(id.counter)?
+    ])?;
     Ok(())
+}
+
+/// Fixpoint claim for the parked set at `clock`: no parked operation is
+/// ready there. `blockers` holds every origin whose advancement could make
+/// a parked operation ready or supersede its parked copy, `pending_ops` is
+/// the parked count the claim was made for, and `data_version` is SQLite's
+/// per-connection counter for commits by other connections at claim time.
+#[derive(Clone, Debug)]
+struct PendingDrainState {
+    clock: VersionVector,
+    blockers: BTreeSet<PeerId>,
+    pending_ops: usize,
+    data_version: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1896,7 +2032,8 @@ fn log_op(conn: &Connection, op: &Op, status: i64) -> Result<()> {
             params.push(Value::Blob(origin.as_bytes().to_vec()));
             params.push(Value::Integer(counter_to_i64(*counter)?));
         }
-        conn.execute(&sql, rusqlite::params_from_iter(&params))?;
+        let mut statement = conn.prepare_cached(&sql)?;
+        statement.execute(rusqlite::params_from_iter(&params))?;
     }
     Ok(())
 }
@@ -1906,18 +2043,18 @@ fn record_conflict(conn: &Connection, op: &Op, meta: &TableMeta, reason: &str) -
         Change::Update { column, .. } => Some(column.as_str()),
         _ => None,
     };
-    conn.execute(
+    let mut statement = conn.prepare_cached(
         "INSERT INTO _replicord_conflicts(op_origin, op_counter, table_name, pk, column_name, reason)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        rusqlite::params![
-            op.id.origin.as_bytes().as_slice(),
-            counter_to_i64(op.id.counter)?,
-            meta.name,
-            values::encode_row(&op.pk)?,
-            column,
-            reason,
-        ],
     )?;
+    statement.execute(rusqlite::params![
+        op.id.origin.as_bytes().as_slice(),
+        counter_to_i64(op.id.counter)?,
+        meta.name,
+        values::encode_row(&op.pk)?,
+        column,
+        reason,
+    ])?;
     Ok(())
 }
 
@@ -1948,6 +2085,20 @@ pub(crate) struct TableSql {
     update_lww: std::collections::BTreeMap<String, String>,
     update_report_only: std::collections::BTreeMap<String, String>,
     select_column: std::collections::BTreeMap<String, String>,
+}
+
+const MIN_STATEMENT_CACHE_CAPACITY: usize = 128;
+const FIXED_STATEMENT_CACHE_ALLOWANCE: usize = 64;
+
+fn statement_cache_capacity_for(tables: &TableRegistry) -> usize {
+    // `build_table_sql` creates insert, delete and select-all, plus three
+    // per-column statements (both update forms and the per-column select),
+    // for every column. The fixed allowance covers the internal cached
+    // statements, including one deps insert per distinct dependency count.
+    let per_table = tables.values().fold(0usize, |total, meta| {
+        total.saturating_add(3usize.saturating_add(3usize.saturating_mul(meta.columns.len())))
+    });
+    MIN_STATEMENT_CACHE_CAPACITY.max(FIXED_STATEMENT_CACHE_ALLOWANCE.saturating_add(per_table))
 }
 
 fn build_table_sql(meta: &TableMeta) -> TableSql {
@@ -2216,10 +2367,8 @@ pub(crate) fn column_winner(
 }
 
 pub(crate) fn insert_row(conn: &Connection, sql: &str, row: &[SqlValue]) -> Result<()> {
-    conn.execute(
-        sql,
-        rusqlite::params_from_iter(row.iter().map(values::Param)),
-    )?;
+    let mut statement = conn.prepare_cached(sql)?;
+    statement.execute(rusqlite::params_from_iter(row.iter().map(values::Param)))?;
     Ok(())
 }
 
@@ -2237,10 +2386,10 @@ pub(crate) fn update_column(
     let mut params = Vec::with_capacity(pk.len() + 1);
     params.push(value);
     params.extend(pk.iter());
-    conn.execute(
-        statement,
-        rusqlite::params_from_iter(params.iter().copied().map(values::Param)),
-    )?;
+    let mut statement = conn.prepare_cached(statement)?;
+    statement.execute(rusqlite::params_from_iter(
+        params.iter().copied().map(values::Param),
+    ))?;
     Ok(())
 }
 
@@ -2254,10 +2403,10 @@ fn replace_row(
 ) -> Result<Option<String>> {
     conn.execute_batch("SAVEPOINT replicord_replace")?;
     let result = (|| -> Result<()> {
-        conn.execute(
-            &sql.delete,
-            rusqlite::params_from_iter(pk.iter().map(values::Param)),
-        )?;
+        {
+            let mut statement = conn.prepare_cached(&sql.delete)?;
+            statement.execute(rusqlite::params_from_iter(pk.iter().map(values::Param)))?;
+        }
         insert_row(conn, &sql.insert, row)
     })();
     match result {

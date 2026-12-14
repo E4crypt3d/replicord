@@ -39,7 +39,7 @@ pub fn decode_value(bytes: &[u8]) -> Result<SqlValue> {
 }
 
 pub fn encode_row(row: &[SqlValue]) -> Result<EncodedValue> {
-    Ok(postcard::to_allocvec(&row.to_vec())?)
+    Ok(postcard::to_allocvec(row)?)
 }
 
 pub fn decode_row(bytes: &[u8]) -> Result<Vec<SqlValue>> {
@@ -64,5 +64,65 @@ impl rusqlite::ToSql for Param<'_> {
             SqlValue::Text(value) => ToSqlOutput::Borrowed(ValueRef::Text(value.as_bytes())),
             SqlValue::Blob(value) => ToSqlOutput::Borrowed(ValueRef::Blob(value)),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encode_row_round_trips_and_matches_frozen_bytes() -> Result<()> {
+        let rows: Vec<Vec<SqlValue>> = vec![
+            Vec::new(),
+            vec![SqlValue::Null],
+            vec![
+                SqlValue::Integer(i64::MIN),
+                SqlValue::Integer(i64::MAX),
+                SqlValue::Integer(0),
+                SqlValue::Integer(-1),
+            ],
+            vec![
+                SqlValue::Real(0.0),
+                SqlValue::Real(-0.0),
+                SqlValue::Real(1.5),
+                SqlValue::Real(-2.25),
+            ],
+            vec![
+                SqlValue::Text(String::new()),
+                SqlValue::Text("hello".into()),
+                SqlValue::Text("héllo 🌍".into()),
+            ],
+            vec![
+                SqlValue::Blob(Vec::new()),
+                SqlValue::Blob(vec![0x00, 0xff, 0xfe, 0x80]),
+            ],
+            vec![
+                SqlValue::Null,
+                SqlValue::Integer(42),
+                SqlValue::Real(1.5),
+                SqlValue::Text("hi".into()),
+                SqlValue::Blob(vec![0x00, 0xff]),
+            ],
+        ];
+        for row in &rows {
+            let encoded = encode_row(row)?;
+            assert_eq!(decode_row(&encoded)?, *row);
+        }
+
+        let row = vec![
+            SqlValue::Null,
+            SqlValue::Integer(-42),
+            SqlValue::Real(1.5),
+            SqlValue::Text("hi".into()),
+            SqlValue::Blob(vec![0x00, 0xff]),
+        ];
+        let expected: Vec<u8> = vec![
+            5, 0, 1, 83, 2, 0, 0, 0, 0, 0, 0, 248, 63, 3, 2, 104, 105, 4, 2, 0, 255,
+        ];
+        // The frozen bytes must decode to the row before they can pin the encoding.
+        assert_eq!(decode_row(&expected)?, row);
+        assert_eq!(encode_row(&row)?, expected);
+        Ok(())
     }
 }

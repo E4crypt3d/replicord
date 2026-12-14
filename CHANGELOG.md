@@ -5,6 +5,56 @@ the crate follows semantic versioning once 1.0 is reached.
 
 ## Unreleased
 
+### Performance
+
+Replication is noticeably faster, and two operations that used to slow down
+sharply as a database grew are now flat. The numbers below were measured on
+the same machine before and after this change (2026-12-14, Intel i5-1235U,
+release build, in-memory databases, 20,000 rows unless noted; interleaved
+runs, medians). Your hardware and workload will vary — see
+`BENCHMARK_RESULTS.md` for the exact method:
+
+| Operation | Before | After | Change |
+|---|---|---|---|
+| Applying inserted rows (report-only) | ~24,000/s | ~79,000/s | about 3.3× faster |
+| Applying inserted rows (last-writer-wins) | ~16,000/s | ~33,000/s | about 2.1× faster |
+| Applying updates on a 20,000-row history (report-only) | ~300/s | ~29,000/s | about 95× faster |
+| Receiving a batch while 20,000 operations wait for a missing dependency | ~31 ms per 512 operations | ~8 ms per batch | about 4× less wasted work |
+| Recording your own writes | ~22,000/s | ~21,000/s | roughly unchanged |
+| Sending operations to a peer | ~557,000/s | ~566,000/s | roughly unchanged |
+| Allocations when recording writes | 15 per row, 722 bytes/row | 11 per row, 521 bytes/row | about 27% fewer |
+| Allocations when applying rows | 17 per row | 15 per row | fewer allocations, similar total bytes |
+
+What changed, in plain terms:
+
+- Applying a peer's changes no longer recompiles the same SQL statements for
+  every row. Statements are now prepared once and reused, including for
+  updates, deletes, conflicts, and the internal operation-log and
+  waiting-queue writes. This is the main reason applying rows is 2–3 times
+  faster.
+- Updates and deletes applied in report-only mode used to scan the entire
+  operation history for every operation, so they got slower the larger the
+  database grew (about 91 times slower per update on a 20,000-operation
+  history than on a 1,000-operation one). The winner index is now always
+  maintained, including for report-only databases, so updates and deletes
+  stay fast at any history size. Keeping that index costs a little speed on
+  pure inserts (about 15% of the applying-insert rate, about 6% of recording
+  writes) in exchange for removing the slowdown.
+- While operations are parked waiting for a missing dependency, every
+  incoming batch used to re-read and decode the whole waiting queue, even
+  when the batch could not unblock anything. Parked operations are now only
+  rechecked when a dependency they actually wait for has advanced, so other
+  sync work runs at normal speed during a backlog. Parked operations still
+  apply in the same order, with the same reports, once the missing
+  dependency arrives.
+- Recording and applying rows now encode rows without first deep-copying
+  them, which cuts allocations per row (table above) with byte-identical
+  stored encoding.
+
+No wire-protocol or storage-format changes: existing databases open
+unchanged (the winner index is created on first open if missing), and peers
+running older builds interoperate as before.
+
 ### Fixed
 
 - Peer progress recorded from `Ack` messages, and the push cursor taken from a

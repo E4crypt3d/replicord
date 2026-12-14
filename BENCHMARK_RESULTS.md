@@ -1,10 +1,188 @@
 # Benchmark results
 
-Status: 2026-12-08. Every number here was produced by a command in this
-repository. No result is extrapolated or invented. Ranges include observed
-run-to-run spread on a shared VM.
+Status: updated 2026-12-14. Every number here was produced by a command in this
+repository. No result is extrapolated or invented.
 
-## Environment
+The 2026-12-08 sections below were measured on an Oracle Cloud Arm instance.
+They are kept as historical record only: they are non-comparable with the
+2026-12-14 local x86_64 numbers and are retired as a target. Do not compare
+rates across machines.
+
+## 2026-12-14 local x86_64 results
+
+Interleaved A/B on this machine, 2026-12-14: the baseline was built from a
+clean `a07ebdf` worktree and the two binaries were interleaved baseline, S1,
+three rounds per side; medians are reported. A change is only treated as an
+improvement when the median beats the baseline maximum over at least three
+runs. Capture and export did not clear that bar; apply and LWW did.
+
+| Item | Value |
+|---|---|
+| Machine | Local x86_64, Intel i5-1235U, 12 threads, 14 GiB RAM |
+| OS | Ubuntu, kernel 7.0.0-48 |
+| rustc / cargo | 1.100.0 |
+| SQLite | bundled 3.54.1 (`libsqlite3-sys` 0.40.0) |
+| Crate versions | rusqlite 0.43.0, postcard 1.2.0, serde 1.0.230 |
+| Conditions | load average 1.5–2.8, powersave governor; not a quiet machine. `/tmp` is tmpfs |
+
+```sh
+cargo build --release -p replicord --examples
+./target/release/examples/perf
+./target/release/examples/alloc_profile
+./target/release/examples/perf_file
+./target/release/examples/soak -- 60
+```
+
+Workload is the same as the historical section: 20,000 single-row inserts
+into a three-column table, capture in one transaction, export through the
+public API, apply in batches of 512 to a second in-memory replica.
+
+| Path | Baseline median | S1 median | Change |
+|---|---:|---:|---:|
+| Captured insert | 22,424 rows/s | 22,184 rows/s | -1.07% |
+| Incremental export | 564,206 ops/s | 562,966 ops/s | -0.22% |
+| Apply, report-only | 24,372 ops/s | 92,165 ops/s | 3.78x |
+| Apply, LWW | 16,395 ops/s | 33,673 ops/s | 2.05x |
+
+For context, an earlier six-run baseline on the same machine gave captured
+21,937 rows/s, export 557,241 ops/s, apply 24,009 ops/s, and LWW 15,856 ops/s.
+The interleaved medians above are the comparison for S1.
+
+Harness caveats that apply to these numbers:
+
+- `perf.rs` inserts captured rows with a per-row `Connection::execute`, so the
+  capture rate includes application-side trigger-program recompilation per
+  row. A prepared application statement probe measured 61k–64k rows/s; that is
+  a single-source probe, not a gate result, and is recorded here only to show
+  the harness cost.
+- Export measures materialisation only. It includes no framing, network, or
+  fsync cost.
+
+Allocations, 10,000 rows, same count in every round:
+
+| Path | Baseline allocations | S1 allocations | Baseline B/op | S1 B/op |
+|---|---:|---:|---:|---:|
+| Capture | 150,000 | 150,000 | 722 | 722 |
+| Export | 91,719 | 91,719 | 2,127 | 2,127 |
+| Apply | 170,097 | 190,099 | 1,170 | 1,386 |
+
+Apply gained 2 allocations/op and 216 B/op. This is the rusqlite `Arc<str>`
+cache key created per `prepare_cached`; it is an accepted, planned increase
+and stayed under the 195,000 allocations / 1,450 B/op ceiling set for the
+change. Capture and export allocations were unchanged and exact in every
+round.
+
+File-backed check (`perf_file`, interleaved): bulk 1.061 s baseline to
+1.056 s with S1; per-row 0.050 s both. `/tmp` is tmpfs here, so this is not
+an fsync measurement.
+
+Tests and soak on the same build: 243 workspace tests passed (including 3
+new), 262 passed with all features, `fmt` and `clippy` clean, and a 60 s
+soak converged exactly (25,204 rounds, RSS 16,564 KiB).
+
+### S2 update: report-only winner index (2026-12-14)
+
+Independent interleaved S1-vs-S2 comparison on this machine, 2026-12-14:
+the S1 binary was saved and the two binaries were interleaved, three rounds
+per side; medians are reported. The environment is the one documented above
+(i5-1235U, rustc 1.100.0, bundled SQLite 3.54.1); load average in this round
+was 1.2–2.6. Update apply at 20,000 operations was measured with a scaled
+copy of the build under `/tmp`, three runs.
+
+| Path | S1 median (this round) | S2 median | Change |
+|---|---:|---:|---:|
+| Captured insert | 22,284 rows/s | 20,892 rows/s | -6.25% |
+| Incremental export | 552,566 ops/s | 565,705 ops/s | +2.38% |
+| Apply inserts, report-only | 92,691 ops/s | 78,542 ops/s | -15.26% |
+| Apply, LWW | 33,618 ops/s | 33,475 ops/s | -0.43% |
+
+Report-only update apply, new `perf.rs` line (N=1,000, 2,000 ops):
+
+| Workload | Pre-fix | Post-fix (S2) |
+|---|---|---|
+| 1,000 rows | 189.0 us/op, 5,290 ops/s (median) | 32.1 us/op, 31,124 ops/s (median) |
+| 20,000 rows | 3,234.7 us/op, 309 ops/s (single pilot, not a median) | 34.0 us/op, 29,420 ops/s (median, `/tmp` scaled copy, 3x) |
+
+Query plans before and after: the report-only presence and column winner
+queries went from `SCAN _replicord_ops` with a `TEMP B-TREE` to
+`SEARCH _replicord_ops USING INDEX _replicord_ops_winner (table_name=? AND pk=?)`.
+
+Allocations were identical to S1 (10,000 rows): capture 150,000 allocations
+at 722 B/op, export 91,719 at 2,127 B/op, and apply 190,099 at 1,386 B/op.
+
+Gate outcome, stated plainly: the insert-apply loss of -15.26% marginally
+exceeded the pre-declared <=15% gate (threshold 78,787 ops/s vs measured
+78,542 ops/s). S2 was accepted as-is on 2026-12-14 given the update/delete
+fix (about 6x at 1,000 rows and about 95x at 20,000 rows) and that insert
+apply at 78,542 ops/s remained 3.2x the original `a07ebdf` baseline median
+of 24,372 ops/s.
+
+Tests on the S2 build: 244 workspace tests passed, 263 passed with all
+features, `fmt` and `clippy` clean.
+
+### S3 update: `encode_row` clone removal (2026-12-14)
+
+Independent interleaved S2-vs-S3 comparison on this machine, 2026-12-14,
+same documented environment: the S2 and S3 binaries were interleaved,
+three rounds per side; medians are reported. `values::encode_row` no longer
+deep-clones the row before postcard encoding; the encoded output is
+byte-identical (frozen wire tests pass).
+
+Allocations, 10,000 rows, exact in every round:
+
+| Path | S2 allocations | S3 allocations | S2 B/op | S3 B/op | Change |
+|---|---:|---:|---:|---:|---|
+| Capture | 150,000 | 110,000 | 722 | 521 | -26.7% allocations, -2,010,000 B/10k |
+| Export | 91,719 | 91,719 | 2,127 | 2,127 | unchanged |
+| Apply | 190,099 | 150,099 | 1,386 | 1,185 | -21% allocations |
+
+Wall-clock medians were within ±5% on all paths: apply -3.09% time (faster),
+capture +0.32% time, LWW +0.34% time, and the update line 32.0 to 32.2 us/op.
+The S3 effect is an allocation reduction, not a wall-clock gain. The
+baseline-insert control was on the fast side of the noise in this round
+(-12% time on plain SQLite, ms-quantized), so no wall-clock gain is claimed.
+
+Tests on the S3 build: 245 workspace tests passed (including 1 new
+`encode_row` frozen-bytes unit test), 264 passed with all features, `fmt`
+and `clippy` clean.
+
+### Pending-drain gating (2026-12-14)
+
+Same documented environment as above. Before the fix, unrelated 512-op
+batches slowed as an unrelated parked backlog grew: median 6.35 ms with
+0 parked grew to 30.53 ms with 19,999 parked, and parking chunks grew
+from 1.9 ms to 17–26 ms. The fix gates the pending drain: a per-instance
+fixpoint claim (clock, blocker origins, pending count, and SQLite
+`data_version`) allows a drain only when a blocker origin has advanced
+past the claim clock or the claim is absent or stale; when a drain runs,
+the pending set is loaded once and the fixpoint is resolved in memory.
+The claim is invalidated on rekey, unregister, snapshot import and
+merge, and open. The documented worst case is an external commit between
+the pragma read and `BEGIN IMMEDIATE`, which delays a drain by one batch
+and never stalls it permanently (verified).
+
+Measured with the `pending_drain` example (3 repetitions, plus an
+independent verifier at 1 repetition, twice), median unrelated 512-op
+batch:
+
+| Parked backlog | Pre-fix median | Post-fix |
+|---|---:|---:|
+| 0 (control) | 6.35 ms | 6.22–6.38 ms |
+| 99 parked (B) | — | ~6.25 ms |
+| 19,999 parked (A) | 30.53 ms | 7.55–7.69 ms (1.19–1.24x control; gate <=12.7 ms / 2x, PASS) |
+
+Parking chunks were flat post-fix (first/last ~1.9/1.4 ms, against
+1.9 ms growing to 17–26 ms pre-fix). Unblocking with a single operation
+took 314–322 ms and drained the backlog exactly (`applied=20000`,
+`drained=19999`, `pending=0`, rows exact).
+
+Tests on this build: 250 workspace tests passed (including 5
+`pending_drain` tests, among them a dual-handle swap regression and a
+`data_version` own-write assertion), 268 passed with all features at
+gate verification, `fmt` and `clippy` clean. Perf insert paths were
+unchanged (interleaved against S3 within ~1–3%).
+
+## Environment (2026-12-08, historical)
 
 | Item | Value |
 |---|---|
@@ -68,7 +246,7 @@ measurements. It is not used as a baseline.
 ## Capture scaling with known origins
 
 | Known origins | Captured inserts/s (three quiet runs) |
-|---|---|---|
+|---|---|
 | 1 (self only) | 16.4k–17.1k |
 | 5 | 14.9k–15.4k |
 | 20 | 10.7k–11.4k |

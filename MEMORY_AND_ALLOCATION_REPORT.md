@@ -1,12 +1,16 @@
 # Memory and allocation report
 
-Status: first measurement, 2026-12-08. This is a regression baseline, not a
-claim that allocation behavior is optimal.
+Status: first measurement, 2026-12-08; updated 2026-12-14 for the statement
+caching change and the `encode_row` clone removal. This is a regression
+baseline, not a claim that allocation behavior is optimal. The 2026-12-08
+Arm numbers are historical and
+non-comparable with the 2026-12-14 local x86_64 numbers below.
 
 ## Method
 
-Environment: Oracle Cloud A1, 2× Arm Neoverse-N1, 11 GiB RAM, Ubuntu 26.04,
-kernel 7.0.0-1017-oracle, rustc 1.99.1, bundled SQLite 3.54.1. Release profile.
+Environment (2026-12-08, historical): Oracle Cloud A1, 2× Arm Neoverse-N1,
+11 GiB RAM, Ubuntu 26.04, kernel 7.0.0-1017-oracle, rustc 1.99.1, bundled
+SQLite 3.54.1. Release profile.
 
 ```sh
 cargo run --release -p replicord --example alloc_profile
@@ -21,7 +25,7 @@ site and does not measure peak heap. Resident set is read from
 Workload: 10,000 rows of `(INTEGER PRIMARY KEY, TEXT, BLOB(64))`, in-memory
 source and target, report-only policy, apply in batches of 512.
 
-## Results
+## Results (2026-12-08, historical)
 
 | Path | Allocations | Requested bytes | Allocations/op | Bytes/op |
 |---|---:|---:|---:|---:|
@@ -31,6 +35,42 @@ source and target, report-only policy, apply in batches of 512.
 
 Resident set after the run: 26,860 KiB. This includes both in-memory databases,
 the operation log, decoded operations, and the binary.
+
+## Statement caching update (2026-12-14, local x86_64)
+
+Same `alloc_profile` workload (10,000 rows), interleaved baseline (`a07ebdf`)
+and S1 builds, three rounds per side, on the local machine described in
+`BENCHMARK_RESULTS.md`. Counts below were identical in every round; they are
+exact, not sampled estimates.
+
+| Path | Baseline allocations | S1 allocations | Baseline B/op | S1 B/op |
+|---|---:|---:|---:|---:|
+| Capture | 150,000 | 150,000 | 722 | 722 |
+| Export | 91,719 | 91,719 | 2,127 | 2,127 |
+| Apply | 170,097 | 190,099 | 1,170 | 1,386 |
+
+Apply gained 2 allocations/op and 216 B/op, from the rusqlite `Arc<str>`
+cache key created per `prepare_cached`. This increase was planned and
+accepted for the change; it stayed under the 195,000 allocations / 1,450 B/op
+ceiling set for it. Capture and export were unchanged. Peak heap was not
+measured in this update either.
+
+## Encode-row clone removal update (2026-12-14, S3, local x86_64)
+
+Same `alloc_profile` workload (10,000 rows), interleaved S2 and S3 builds,
+three rounds per side, on the local machine described in
+`BENCHMARK_RESULTS.md`. Removing the deep clone of the row in
+`values::encode_row` before postcard encoding (output byte-identical) gave:
+
+| Path | S3 allocations | S3 B/op | Allocations/op |
+|---|---:|---:|---:|
+| Capture | 110,000 | 521 | 11.0 |
+| Export | 91,719 | 2,127 | 9.2 (unchanged) |
+| Apply | 150,099 | 1,185 | 15.0 |
+
+Counts were exact in every round (capture down from 150,000 at 722 B/op;
+apply down from 190,099 at 1,386 B/op; export unchanged). Peak heap was
+still not measured in this update.
 
 Interpretation, with uncertainty stated:
 
