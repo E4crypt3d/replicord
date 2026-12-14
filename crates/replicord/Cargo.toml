@@ -9,8 +9,8 @@ homepage.workspace = true
 documentation = "https://docs.rs/replicord"
 readme = "../../README.md"
 keywords = ["sqlite", "replication", "offline-first", "p2p", "sync"]
-categories = ["database"]
-description = "Peer-to-peer replication for SQLite databases"
+categories = ["database", "database-interfaces"]
+description = "Offline-first peer-to-peer replication for SQLite. No server needed."
 
 [features]
 default = ["bundled"]

@@ -9,8 +9,8 @@ homepage.workspace = true
 documentation = "https://docs.rs/replicord-testing"
 readme = "../../README.md"
 keywords = ["sqlite", "replication", "offline-first", "p2p", "sync"]
-categories = ["database"]
-description = "In-memory transport and harness for Replicord tests"
+categories = ["database", "database-interfaces"]
+description = "Test harness for Replicord: in-memory transport and fault injection helpers"
 
 [dependencies]
 replicord-core.workspace = true

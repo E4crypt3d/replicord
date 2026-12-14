@@ -9,8 +9,8 @@ homepage.workspace = true
 documentation = "https://docs.rs/replicord-core"
 readme = "../../README.md"
 keywords = ["sqlite", "replication", "offline-first", "p2p", "sync"]
-categories = ["database"]
-description = "Replicord core: operation model, causal metadata, protocol, sync state machine"
+categories = ["database", "database-interfaces"]
+description = "Replication core for SQLite: operation log, version vectors, wire protocol, sync machine"
 
 [dependencies]
 serde.workspace = true

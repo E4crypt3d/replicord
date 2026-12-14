@@ -9,8 +9,8 @@ homepage.workspace = true
 documentation = "https://docs.rs/replicord-transport"
 readme = "../../README.md"
 keywords = ["sqlite", "replication", "offline-first", "p2p", "sync"]
-categories = ["database"]
-description = "Length-delimited frame adapter for Replicord message streams"
+categories = ["database", "database-interfaces"]
+description = "Transport carriers for Replicord: TCP, Unix sockets, mutual TLS, and WebSocket"
 
 [features]
 default = []

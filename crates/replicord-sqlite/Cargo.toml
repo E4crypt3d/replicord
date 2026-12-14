@@ -9,8 +9,8 @@ homepage.workspace = true
 documentation = "https://docs.rs/replicord-sqlite"
 readme = "../../README.md"
 keywords = ["sqlite", "replication", "offline-first", "p2p", "sync"]
-categories = ["database"]
-description = "SQLite change capture and apply engine for Replicord"
+categories = ["database", "database-interfaces"]
+description = "SQLite capture and apply engine for Replicord: triggers and conflict handling"
 
 [features]
 default = ["bundled"]
